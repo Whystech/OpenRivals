@@ -14,6 +14,7 @@ from openrivals.instance import PanelInstance
 from openrivals.panel import PanelServer
 from openrivals.prepare_runtime import RuntimeSetupError
 from openrivals.runtime import diagnose
+from openrivals.servers import GameServers
 from openrivals.storage import Store, ValidationError, initial_state
 
 
@@ -211,6 +212,7 @@ class HttpTests(unittest.TestCase):
         self.store = Store(Path(self.directory.name) / "settings.json")
         self.server = PanelServer(
             ("127.0.0.1", 0), self.store, services={"services": [], "error": None},
+            servers=GameServers(discover=lambda: []),
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -264,7 +266,14 @@ class HttpTests(unittest.TestCase):
                 "data": {"address": "192.168.1.10", "approve_uac": True, "internet": True},
             }))
             self.assertEqual(status, 200)
-            host.assert_called_once_with("192.168.1.10", True, True)
+            host.assert_called_once_with("192.168.1.10", True, True, local_only=False)
+        with patch.object(self.server.coop, "host") as host:
+            status, _ = self.request("POST", "/api/action", json.dumps({
+                "action": "multiplayer.host",
+                "data": {"address": "", "approve_uac": False, "internet": False, "local_only": True},
+            }))
+            self.assertEqual(status, 200)
+            host.assert_called_once_with("", False, False, local_only=True)
 
     def test_live_and_map_routes_require_session_token(self):
         for path in ("/api/live", "/api/map?character_id=42", "/api/map-catalogue"):
@@ -282,6 +291,69 @@ class HttpTests(unittest.TestCase):
         query.assert_not_called()
         status.assert_not_called()
         diagnose_runtime.assert_not_called()
+
+    def test_deferred_startup_checks_render_controls_without_accessing_the_database(self):
+        with patch.object(self.server, "game_state", side_effect=AssertionError("SQL must not block bootstrap")):
+            status, content = self.request("GET", "/api/state?checks=defer")
+        self.assertEqual(status, 200)
+        state = json.loads(content)
+        self.assertIn("server-recovery", state["api_features"])
+        self.assertFalse(state["game"]["ready"])
+        self.assertEqual(state["servers"]["state"], "stopped")
+
+    def test_recovery_controls_work_without_sql_and_require_authenticated_safe_actions(self):
+        world = self.store.snapshot()["worlds"][0]
+        world["npc"] = {"respawn_speed": 2, "population": 3}
+        self.store.mutate("world.save", world)
+        payload = json.dumps({"action": "server.stop_all", "data": {}})
+        status, _ = self.request("POST", "/api/servers/action", payload, authenticated=False)
+        self.assertEqual(status, 403)
+        with patch.object(self.server, "snapshot", side_effect=AssertionError("SQL snapshot must not block recovery")), \
+                patch.object(self.server.client, "require_recovery_stopped") as client_guard, \
+                patch.object(self.server.servers, "stop_all") as stop:
+            status, content = self.request("POST", "/api/servers/action", payload)
+            self.assertEqual(status, 200)
+            self.assertEqual(set(json.loads(content)), {"servers", "client", "multiplayer"})
+            stop.assert_called_once_with()
+            client_guard.assert_called_once()
+            stop.reset_mock()
+            status, _ = self.request("POST", "/api/servers/action", json.dumps({
+                "action": "server.restart", "data": {},
+            }))
+            self.assertEqual(status, 200)
+            stop.assert_called_once_with(restart=True, npc=self.store.snapshot()["worlds"][0]["npc"])
+            stop.reset_mock()
+            status, _ = self.request("POST", "/api/servers/action", json.dumps({
+                "action": "pilot.delete", "data": {},
+            }))
+            self.assertEqual(status, 400)
+            stop.assert_not_called()
+            client_guard.side_effect = RuntimeSetupError("Exit the surviving game client")
+            status, _ = self.request("POST", "/api/servers/action", payload)
+            self.assertEqual(status, 503)
+            stop.assert_not_called()
+
+    def test_stop_all_ends_idle_hosting_but_preserves_connected_guests(self):
+        peer = unittest.mock.Mock()
+        self.server.coop.peer_server = peer
+        payload = json.dumps({"action": "server.stop_all", "data": {}})
+        with patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.servers, "stop_all") as stop:
+            status, content = self.request("POST", "/api/servers/action", payload)
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(content)["multiplayer"]["hosting"])
+            peer.shutdown.assert_called_once()
+            stop.assert_called_once()
+            stop.reset_mock()
+            peer.reset_mock()
+            self.server.coop.peer_server = peer
+            self.server.coop.hosted.records = {"guest": {"stage": "playing"}}
+            status, content = self.request("POST", "/api/servers/action", payload)
+            self.assertEqual(status, 400)
+            self.assertIn("Friends are still connected", json.loads(content)["error"])
+            self.assertIs(self.server.coop.peer_server, peer)
+            peer.shutdown.assert_not_called()
+            stop.assert_not_called()
 
     def test_installation_and_portable_save_routes_require_session_token(self):
         for method, path in (("GET", "/api/installation"), ("POST", "/api/saves/export"),
@@ -357,6 +429,57 @@ class HttpTests(unittest.TestCase):
             status, _ = self.request("POST", "/api/action", payload)
             self.assertEqual(status, 200)
             configure.assert_called_once_with(DEFAULTS)
+
+    def test_event_routes_authenticate_and_require_offline_local_servers(self):
+        payload = json.dumps({"key": "monster:2101000:10061"})
+        for method, path, body in (("GET", "/api/events", None), ("POST", "/api/events/schedule", payload)):
+            self.assertEqual(self.request(method, path, body, authenticated=False)[0], 403)
+        with patch.object(self.server, "require_local_database"), \
+                patch.object(self.server, "require_offline") as offline, \
+                patch.object(self.server.servers, "snapshot", return_value={"state": "running"}) as servers, \
+                patch("openrivals.panel.EventCalendar.status", return_value={"catalogue": []}), \
+                patch("openrivals.panel.EventCalendar.schedule", return_value={"saved": True}) as schedule:
+            status, body = self.request("GET", "/api/events")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), {"catalogue": []})
+            status, body = self.request("POST", "/api/events/schedule", payload)
+            self.assertEqual(status, 400)
+            self.assertIn("Stop the game servers", json.loads(body)["error"])
+            schedule.assert_not_called()
+            servers.return_value = {"state": "stopped"}
+            self.assertEqual(self.request("POST", "/api/events/schedule", payload)[0], 200)
+            schedule.assert_called_once_with(json.loads(payload))
+            offline.assert_called_once()
+            offline.side_effect = ValidationError("Exit the game first.")
+            status, body = self.request("POST", "/api/events/schedule", payload)
+            self.assertEqual(status, 400)
+            self.assertIn("Exit the game", json.loads(body)["error"])
+            self.assertEqual(schedule.call_count, 1)
+
+    def test_level_reward_regrant_is_authenticated_checkpointed_and_explicitly_targeted(self):
+        identifier = self.connect_fake_database()
+        self.store.mutate("pilot.save", {"name": "Other", "gear": "A-Gear", "faction": "Undecided"})
+        reward = {"id": 17, "target_id": 7000790, "quantity": 1, "native_revision": "a" * 64}
+        payload = json.dumps({"profile_id": identifier, "reward_id": 17, "revision": "b" * 64})
+        self.assertEqual(self.request("POST", "/api/events/regrant", payload, authenticated=False)[0], 403)
+        with patch.object(self.server, "require_local_database"), \
+                patch.object(self.server, "require_offline") as offline, \
+                patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.portable_saves, "capture") as capture, \
+                patch("openrivals.panel.EventCalendar.level_reward", return_value=reward) as lookup:
+            code, body = self.request("POST", "/api/events/regrant", payload)
+            self.assertEqual(code, 200, body)
+            lookup.assert_called_once_with(17, "b" * 64)
+            self.assertEqual([call.args for call in capture.call_args_list], [(identifier,), (identifier,)])
+            parameters = {entry["name"]: entry["value"] for entry in self.database.query.call_args.args[2]}
+            self.assertEqual(parameters["@profile"], identifier)
+            self.assertEqual(parameters["@reward"], 17)
+            self.assertEqual(parameters["@reward_revision"], "a" * 64)
+            capture.reset_mock()
+            offline.side_effect = ValidationError("Stop game servers first.")
+            self.assertEqual(self.request("POST", "/api/events/regrant", payload)[0], 400)
+            capture.assert_not_called()
+
     def test_cross_origin_and_rebound_host_requests_are_rejected(self):
         for headers in ({"Origin": "https://example.com"}, {"Host": "example.com"}):
             with self.subTest(headers=headers):
@@ -448,7 +571,7 @@ class HttpTests(unittest.TestCase):
 
     def test_game_creation_and_inventory_use_the_selected_linked_character(self):
         identifier = self.connect_fake_database()
-        character = {"id": 42, "profile_id": identifier, "name": "Pilot", "gear": "I-Gear", "level": 1}
+        character = {"id": 42, "account_id": 7, "profile_id": identifier, "name": "Pilot", "gear": "I-Gear", "level": 1}
         self.database.create_pilot.side_effect = lambda profile: self.database.characters.configure_mock(
             return_value=[character],
         )
@@ -461,7 +584,7 @@ class HttpTests(unittest.TestCase):
         status, content = self.request("GET", "/api/inventory")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(content)["character"]["id"], 42)
-        self.database.inventory.assert_called_once_with(42)
+        self.assertEqual(self.database.inventory.call_args_list, [unittest.mock.call(42), unittest.mock.call(42, storage=1)])
         status, content = self.request("POST", "/api/action", json.dumps({
             "action": "pilot.delete", "data": {"id": identifier},
         }))
@@ -514,11 +637,11 @@ class HttpTests(unittest.TestCase):
 
     def test_inventory_includes_icons_and_explicit_picture_errors(self):
         identifier = self.connect_fake_database()
-        self.database.characters.return_value = [{"id": 42, "profile_id": identifier}]
-        self.database.inventory.return_value = [
+        self.database.characters.return_value = [{"id": 42, "account_id": 7, "profile_id": identifier}]
+        self.database.inventory.side_effect = [[
             {"id": 1, "item_id": 100, "icon_source": 7000000, "required_level": 5},
             {"id": 2, "item_id": 101, "icon_source": 7000001},
-        ]
+        ], []]
         with patch("openrivals.panel.item_icon", side_effect=["data:image/png;base64,example", IconError("Missing picture")]):
             with self.assertLogs("openrivals", "WARNING"):
                 status, content = self.request("GET", "/api/inventory")
@@ -530,11 +653,36 @@ class HttpTests(unittest.TestCase):
         self.assertIsNone(items[1]["icon"])
         self.assertEqual(items[1]["icon_error"], "Missing picture")
 
+    def test_inventory_selects_only_sibling_characters_and_their_own_storage(self):
+        identifier = self.connect_fake_database()
+        primary = {"id": 42, "account_id": 7, "profile_id": identifier}
+        sibling = {"id": 43, "account_id": 7, "profile_id": None}
+        foreign = {"id": 44, "account_id": 8, "profile_id": None}
+        self.database.characters.return_value = [primary, sibling, foreign]
+        self.database.inventory.side_effect = lambda character, **options: [
+            {"id": str(character), "item_id": 100 + options.get("storage", 0), "icon_source": 1}
+        ]
+        with patch("openrivals.panel.item_icon", return_value="data:image/png;base64,test"):
+            status, content = self.request("GET", "/api/inventory?character_id=43")
+        self.assertEqual(status, 200)
+        result = json.loads(content)
+        self.assertEqual(result["character"]["id"], 43)
+        self.assertEqual([row["id"] for row in result["characters"]], [42, 43])
+        self.assertEqual(result["items"][0]["item_id"], 100)
+        self.assertEqual(result["warehouse"][0]["item_id"], 101)
+        for query in ("character_id=44", "character_id=0", "character_id=bad",
+                      "character_id=43&character_id=42", "character_id=", "character_id=2147483648", "profile_id=other"):
+            self.database.inventory.reset_mock()
+            with self.subTest(query=query):
+                self.assertEqual(self.request("GET", "/api/inventory?" + query)[0], 400)
+                self.database.inventory.assert_not_called()
+        self.assertEqual(self.request("GET", "/api/inventory?character_id=43", authenticated=False)[0], 403)
+
     def test_inventory_editor_checks_offline_state_and_captures_before_and_after(self):
         identifier = self.connect_fake_database()
         self.database.characters.return_value = [{"id": 42, "profile_id": identifier}]
         body = json.dumps({"action": "inventory.edit", "data": {
-            "profile_id": identifier, "operation": "add", "item_id": 7029020, "quantity": 1,
+            "profile_id": identifier, "character_id": 43, "operation": "add", "item_id": 7029020, "quantity": 1,
         }})
         with patch.object(self.server, "require_offline") as offline, \
                 patch.object(self.server.client, "require_recovery_stopped"), \
@@ -543,6 +691,7 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(capture.call_count, 2)
             self.assertEqual(self.database.query.call_args.args[0], "atum2_db_1")
+            self.assertEqual(next(p["value"] for p in self.database.query.call_args.args[2] if p["name"] == "@target"), 43)
             offline.side_effect = ValidationError("Stop servers first.")
             self.database.query.reset_mock()
             self.assertEqual(self.request("POST", "/api/action", body)[0], 400)

@@ -1,14 +1,20 @@
 import copy
 import json
+import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
+import uuid
 from unittest.mock import Mock, patch
 
-from openrivals.database import DatabaseError
+from openrivals.database import Database, DatabaseError
+from openrivals.inventory import InventoryEditor
+from openrivals.multiplayer import AwayPilot, HostedPilots
+from openrivals.peer_transport import PeerServer
 from openrivals.native_save import NativeSaveError
 from openrivals.portable_saves import (
-    PortableSaves, SPECS, document_xml, schema_digest, schema_query, utc_offset, validate_payload,
+    PortableSaves, SPECS, document_xml, qualified, schema_digest, schema_query, utc_offset, validate_payload,
 )
 from openrivals.save_checkpoints import CheckpointStore
 from openrivals.storage import Store, ValidationError
@@ -66,8 +72,9 @@ class PortableTests(unittest.TestCase):
     def query(self, database, sql, parameters=()):
         if sql == schema_query():
             return [self.schema]
-        if "SELECT AccountUniqueNumber AS account" in sql:
-            return [[self.current_payload["owner"]]]
+        if "AS live_character" in sql:
+            return [[{**self.current_payload["owner"], "live_character": row["UniqueNumber"]}
+                     for row in self.current_payload["tables"]["td_Character"]]]
         if "SELECT 0 AS committed" in sql:
             return [[{"committed": int(bool(self.applied))}]]
         if "DECLARE @portable_account" in sql:
@@ -109,6 +116,49 @@ class PortableTests(unittest.TestCase):
             with self.assertRaisesRegex(NativeSaveError, "uncommitted"):
                 self.saves.live_payload(self.profile)
             snapshot.assert_not_called()
+
+    def test_live_snapshot_flushes_the_active_sibling_and_never_ignores_failed_commits(self):
+        sibling = {**self.current_payload["tables"]["td_Character"][0], "UniqueNumber": 18, "CharacterName": "Sibling"}
+        self.current_payload["tables"]["td_Character"].append(sibling)
+        with patch("openrivals.native_save.flush_character", side_effect=[
+                NativeSaveError("offline", "Primary offline"), {"status": "committed"}]) as flush:
+            result = self.saves.live_payload(self.profile)
+            self.assertEqual(len(result["tables"]["td_Character"]), 2)
+            self.assertEqual(result["format"], 2)
+            self.assertEqual(flush.call_args_list, [
+                unittest.mock.call(17, account_id=29), unittest.mock.call(18, account_id=29)])
+        with patch("openrivals.native_save.flush_character", side_effect=[
+                NativeSaveError("offline", "Primary offline"), NativeSaveError("flush_failed", "SQL rejected")]), \
+                patch.object(self.saves, "_snapshot") as snapshot:
+            with self.assertRaisesRegex(NativeSaveError, "SQL rejected"):
+                self.saves.live_payload(self.profile)
+            snapshot.assert_not_called()
+
+    def test_roster_format_keeps_owners_distinct_and_rejects_foreign_or_duplicate_characters(self):
+        payload = copy.deepcopy(self.payload)
+        payload["format"] = 2
+        payload["tables"]["td_Character"].append({
+            **payload["tables"]["td_Character"][0], "UniqueNumber": 18, "CharacterName": "Sibling",
+        })
+        payload["tables"]["td_Store"].append({
+            **payload["tables"]["td_Store"][0], "UniqueNumber": 9007199254740994, "Possess": 18, "ItemStorage": 1,
+        })
+        validate_payload(payload, self.schema)
+        for change in (
+            lambda p: p.update(format=1),
+            lambda p: p["tables"]["td_Character"][1].update(AccountUniqueNumber=88),
+            lambda p: p["tables"]["td_Character"][1].update(UniqueNumber=17),
+            lambda p: p["tables"]["td_Character"][1].update(CharacterName="portable"),
+            lambda p: p["tables"]["td_Store"][1].update(Possess=99),
+            lambda p: p["tables"]["td_Character"].extend([
+                {**p["tables"]["td_Character"][0], "UniqueNumber": 19, "CharacterName": "Third"},
+                {**p["tables"]["td_Character"][0], "UniqueNumber": 20, "CharacterName": "Fourth"},
+            ]),
+        ):
+            altered = copy.deepcopy(payload)
+            change(altered)
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                validate_payload(altered, self.schema)
 
     def test_guest_import_uses_fresh_native_identity_without_publishing_a_local_pilot(self):
         original = self.external_checkpoint()
@@ -212,3 +262,198 @@ class ReceiveTests(unittest.TestCase):
             self.assertEqual(target.receive(second, expected_head=None), second)
             with self.assertRaises(ValidationError):
                 target.receive(first, expected_head=second["id"])
+
+
+@unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in dedicated local SQL tests")
+class LiveRosterTests(unittest.TestCase):
+    def test_three_character_save_round_trips_through_two_encrypted_hosts(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        database = Database()
+        database.initialize()
+        suffix = uuid.uuid4().hex[:8]
+        profile = {"id": uuid.uuid4().hex, "name": f"ORros_{suffix}_I",
+                   "gear": "I-Gear", "faction": "Undecided", "gender": "Male", "pilot_face": 100}
+        profiles = [profile["id"]]
+
+        def cleanup():
+            for identifier in profiles:
+                statements = [
+                    "SET XACT_ABORT ON; BEGIN TRANSACTION; DECLARE @account int="
+                    "(SELECT AccountUniqueNumber FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile);"
+                ]
+                for table in reversed(SPECS):
+                    if table not in ("td_Character", "td_Account"):
+                        statements.append(f"DELETE FROM {qualified(table)} WHERE {SPECS[table][1]};")
+                statements.append("""
+                    DELETE FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile;
+                    DELETE FROM dbo.td_Character WHERE AccountUniqueNumber=@account;
+                    DELETE FROM atum2_db_account.dbo.td_Account WHERE AccountUniqueNumber=@account;
+                    IF OBJECT_ID('dbo.OpenRivalsPortableImport','U') IS NOT NULL
+                        DELETE FROM dbo.OpenRivalsPortableImport WHERE ProfileID=@profile;
+                    COMMIT;
+                """)
+                database.query("atum2_db_1", "\n".join(statements), [
+                    {"name": "@profile", "type": "VarChar", "size": 32, "value": identifier},
+                ])
+
+        self.addCleanup(cleanup)
+        primary = database.create_pilot(profile)
+        account_name = "or" + profile["id"][:16]
+        for label, unit in (("B", 1), ("A", 256)):
+            database.query("atum2_db_1", """
+                EXEC dbo.atum_CreateCharacter_FromWeb
+                    @i_AccName=@login,@i_CharName=@name,@i_UnitKind=@unit,@i_PilotFace=100;
+            """, [
+                {"name": "@login", "type": "VarChar", "size": 20, "value": account_name},
+                {"name": "@name", "type": "VarChar", "size": 20, "value": f"ORros_{suffix}_{label}"},
+                {"name": "@unit", "type": "Int", "value": unit},
+            ])
+        characters = [row for row in database.characters() if row["account_id"] == primary["account_id"]]
+        original_ids = {row["name"]: row["id"] for row in characters}
+        self.assertEqual(len(characters), 3)
+        sibling = next(row for row in characters if row["gear"] == "B-Gear")
+        for row, quantity in zip(characters, (7, 9, 11)):
+            database.query(*InventoryEditor.command(
+                profile["id"], "add", character_id=row["id"], item_id=7027810, quantity=quantity))
+            database.query("atum2_db_1", """
+                DECLARE @skill int=(SELECT MIN(ItemNum) FROM atum2_db_account.dbo.ti_ItemInfo
+                    WHERE Kind BETWEEN 50 AND 53 AND ReqMinLevel<=1
+                    AND (ReqUnitKind & (SELECT UnitKind FROM dbo.td_Character WHERE UniqueNumber=@character))<>0);
+                IF @skill IS NULL THROW 50198,'No native starter skill for test gear.',1;
+                INSERT dbo.td_StoreSkill(AccountUniqueNumber,Possess,ItemWindowIndex,ItemNum)
+                    VALUES(@account,@character,97,@skill);
+                INSERT dbo.td_QuickSlot(AccountUID,CharacterUID,TabIdx,ItemNum_1,SlotPurpose)
+                    VALUES(@account,@character,0,@skill,0);
+            """, [
+                {"name": "@account", "type": "Int", "value": row["account_id"]},
+                {"name": "@character", "type": "Int", "value": row["id"]},
+            ])
+        database.query(*InventoryEditor.command(
+            profile["id"], "add", character_id=sibling["id"], item_id=7027810, quantity=13))
+        database.query("atum2_db_1", """
+            UPDATE dbo.td_Store SET ItemStorage=1 WHERE AccountUniqueNumber=@account
+                AND Possess=@character AND ItemNum=7027810 AND CurrentCount=13;
+            UPDATE atum2_db_account.dbo.td_Account SET CashPoint=41 WHERE AccountUniqueNumber=@account;
+            UPDATE dbo.OpenRivalsPilot SET MileagePoints=53 WHERE AccountUniqueNumber=@account;
+        """, [
+            {"name": "@account", "type": "Int", "value": primary["account_id"]},
+            {"name": "@character", "type": "Int", "value": sibling["id"]},
+        ])
+        store = Store(root / "player" / "settings.json")
+        store.import_pilot(profile)
+        saves = PortableSaves(database, store, root / "player" / "saves", Mock())
+        initial = saves._snapshot(profile)
+        initial_skill_slots = {
+            table: sorted((row.get("Possess", row.get("CharacterUID")),
+                           row.get("ItemNum", row.get("ItemNum_1")), row.get("ItemWindowIndex", row.get("TabIdx")))
+                          for row in initial["tables"][table])
+            for table in ("td_StoreSkill", "td_QuickSlot")
+        }
+        away = AwayPilot(root / "player" / "away", saves, Mock(), {"portable_save": 2})
+        away.start_worker = Mock()
+
+        def inventory_signature(character):
+            return {
+                storage: sorted((item["item_id"], item["quantity"], item["wear"], item["slot"], item["enchants"])
+                                for item in database.inventory(character["id"], storage=storage))
+                for storage in (0, 1)
+            }
+
+        unchanged = {row["name"]: inventory_signature(row) for row in characters if row["id"] != sibling["id"]}
+        for visit, quantity in enumerate((17, 23)):
+            with self.subTest(host=visit):
+                host_saves = PortableSaves(database, Store(root / f"host{visit}" / "settings.json"),
+                                           root / f"host{visit}" / "saves", Mock())
+                hosted = HostedPilots(root / f"host{visit}" / "sessions", host_saves, {"portable_save": 2})
+
+                def dispatch(operation, token, data):
+                    if operation == "join":
+                        return hosted.join(data)
+                    if operation == "ack":
+                        return hosted.acknowledge(token, data["checkpoint"])
+                    if operation == "checkpoint":
+                        return hosted.checkpoint(token, data["expected"])
+                    if operation == "leave":
+                        return hosted.close(token)
+                    raise AssertionError(operation)
+
+                server = PeerServer(("127.0.0.1", 0), root / f"host{visit}" / "tls", dispatch)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    away.join(profile["id"], {
+                        "address": "127.0.0.1", "port": server.server_address[1],
+                        "fingerprint": server.fingerprint, "token": "f" * 64,
+                    })
+                    record = hosted.records[away.read()["session"]]
+                    profiles.append(record["shadow_id"])
+                    guest_primary = next(row for row in database.characters()
+                                         if row["profile_id"] == record["shadow_id"])
+                    guests = [row for row in database.characters()
+                              if row["account_id"] == guest_primary["account_id"]]
+                    self.assertEqual(len(guests), 3)
+                    guest_sibling = next(row for row in guests if row["gear"] == "B-Gear")
+                    cargo = next(item for item in database.inventory(guest_sibling["id"])
+                                 if item["item_id"] == 7027810)
+                    with self.assertLogs("openrivals", "WARNING"), self.assertRaises(DatabaseError):
+                        database.query(*InventoryEditor.command(
+                            profile["id"], "quantity", character_id=guest_sibling["id"],
+                            item_uid=cargo["id"], expected_quantity=cargo["quantity"], quantity=999))
+                    database.query(*InventoryEditor.command(
+                        record["shadow_id"], "quantity", character_id=guest_sibling["id"],
+                        item_uid=cargo["id"], expected_quantity=cargo["quantity"], quantity=quantity))
+                    database.query("atum2_db_1", """
+                        UPDATE dbo.td_Store SET CurrentCount=@quantity WHERE AccountUniqueNumber=@account
+                            AND Possess=@character AND ItemStorage=1 AND ItemNum=7027810;
+                        UPDATE dbo.td_Character SET WarPoint=WarPoint+5,Experience=Experience+1 WHERE UniqueNumber=@character;
+                        UPDATE atum2_db_account.dbo.td_Account SET CashPoint=CashPoint+5 WHERE AccountUniqueNumber=@account;
+                        UPDATE dbo.OpenRivalsPilot SET MileagePoints=MileagePoints+7 WHERE AccountUniqueNumber=@account;
+                    """, [
+                        {"name": "@quantity", "type": "Int", "value": quantity + 100},
+                        {"name": "@account", "type": "Int", "value": guest_sibling["account_id"]},
+                        {"name": "@character", "type": "Int", "value": guest_sibling["id"]},
+                    ])
+
+                    def flush(character_id, *, account_id):
+                        self.assertEqual(account_id, guest_sibling["account_id"])
+                        if character_id != guest_sibling["id"]:
+                            raise NativeSaveError("offline", "Another slot is active")
+                        return {"status": "committed"}
+
+                    with patch("openrivals.native_save.flush_character", side_effect=flush):
+                        away.sync()
+                        self.assertEqual(saves.history.head(profile["id"])["payload"]["format"], 2)
+                        away.leave()
+                    restored = [row for row in database.characters() if row["account_id"] == primary["account_id"]]
+                    self.assertEqual({row["name"]: row["id"] for row in restored}, original_ids)
+                    for row in restored:
+                        if row["name"] in unchanged:
+                            self.assertEqual(inventory_signature(row), unchanged[row["name"]])
+                    self.assertEqual(next(item["quantity"] for item in database.inventory(sibling["id"])
+                                          if item["item_id"] == 7027810), quantity)
+                    self.assertEqual(next(item["quantity"] for item in database.inventory(sibling["id"], storage=1)
+                                          if item["item_id"] == 7027810), quantity + 100)
+                    self.assertEqual(next(row["war_points"] for row in restored if row["id"] == sibling["id"]),
+                                     sibling["war_points"] + 5 * (visit + 1))
+                    self.assertEqual(next(row["experience"] for row in restored if row["id"] == sibling["id"]),
+                                     sibling["experience"] + visit + 1)
+                    self.assertEqual({row["cash"] for row in restored}, {41 + 5 * (visit + 1)})
+                    self.assertEqual({row["mileage"] for row in restored}, {53 + 7 * (visit + 1)})
+                    returned = saves._snapshot(profile)
+                    for table, expected in initial_skill_slots.items():
+                        self.assertEqual(sorted(
+                            (row.get("Possess", row.get("CharacterUID")),
+                             row.get("ItemNum", row.get("ItemNum_1")), row.get("ItemWindowIndex", row.get("TabIdx")))
+                            for row in returned["tables"][table]), expected)
+                        owner_key = "Possess" if table == "td_StoreSkill" else "CharacterUID"
+                        self.assertEqual({row[owner_key] for row in returned["tables"][table]},
+                                         set(original_ids.values()))
+                    self.assertFalse(away.read())
+                finally:
+                    profiles.extend(row["shadow_id"] for row in hosted.records.values()
+                                    if row["shadow_id"] not in profiles)
+                    server.shutdown()
+                    server.server_close()
+                    thread.join()

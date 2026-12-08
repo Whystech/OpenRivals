@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from .database import Database, DatabaseError
+from .native_names import HOLOGRAM_COLUMNS, HOLOGRAM_JOINS, resolve_holograms
 
 
 ITEM_FILTER = """i.ItemNum>0 AND i.ItemNum<>7000022 AND i.Kind BETWEEN 0 AND 37
@@ -33,9 +34,12 @@ class InventoryEditor:
             SELECT TOP(51) i.ItemNum AS item_id,i.ItemName AS name,i.Kind AS kind,
                 i.Description AS description,i.ReqMinLevel AS required_level,
                 i.ReqUnitKind AS required_gear,i.SourceIndex AS icon_source,
-                CAST(dbo.atum_IsCountableItem(i.Kind) AS bit) AS countable
+                CAST(dbo.atum_IsCountableItem(i.Kind) AS bit) AS countable,{HOLOGRAM_COLUMNS}
             FROM atum2_db_account.dbo.ti_ItemInfo i
-            WHERE {ITEM_FILTER} AND (i.ItemNum=@number OR i.ItemName LIKE @term ESCAPE '~')
+            {HOLOGRAM_JOINS}
+            WHERE {ITEM_FILTER} AND (i.ItemNum=@number OR i.ItemName LIKE @term ESCAPE '~'
+                OR item_monster.MonsterName LIKE @term ESCAPE '~'
+                OR item_family.MonsterName LIKE @term ESCAPE '~')
                 AND (@kind IS NULL OR i.Kind=@kind)
                 AND (@level IS NULL OR i.ReqMinLevel<=@level)
             ORDER BY CASE WHEN i.ItemNum=@number THEN 0 ELSE 1 END,i.ItemNum;
@@ -45,14 +49,17 @@ class InventoryEditor:
              {"name": "@kind", "type": "Int", "value": kind},
              {"name": "@level", "type": "Int", "value": max_level}],
         )[0]
-        return {"items": rows[:50], "truncated": len(rows) > 50}
+        return {"items": resolve_holograms(rows[:50]), "truncated": len(rows) > 50}
 
     @staticmethod
-    def command(profile_id, operation, *, item_id=None, item_uid=None, quantity=None, expected_quantity=None):
+    def command(profile_id, operation, *, item_id=None, item_uid=None, quantity=None, expected_quantity=None,
+                reward_id=None, reward_revision=None, character_id=None):
         from .portable_saves import ITEM_REFERENCES
 
         if not isinstance(profile_id, str) or not re.fullmatch(r"[a-f0-9]{32}", profile_id):
             raise DatabaseError("Choose a saved pilot.")
+        if character_id is not None and (type(character_id) is not int or not 0 < character_id <= 2147483647):
+            raise DatabaseError("Choose a valid account character.")
         if operation not in ("add", "quantity", "remove"):
             raise DatabaseError("Choose add, quantity or remove.")
         if operation == "add":
@@ -73,6 +80,12 @@ class InventoryEditor:
                 raise DatabaseError("Quantity must be a whole number from 1 to 2,000,000,000.")
         elif quantity is not None:
             raise DatabaseError("Removing an item does not accept a replacement quantity.")
+        if reward_id is not None:
+            if (operation != "add" or type(reward_id) is not int or not 0 < reward_id <= 2147483647
+                    or not isinstance(reward_revision, str) or not re.fullmatch(r"[a-f0-9]{64}", reward_revision)):
+                raise DatabaseError("Choose a current level-up reward.")
+        elif reward_revision is not None:
+            raise DatabaseError("A reward revision requires a level-up reward.")
         cleanup = "\n".join(
             f"DELETE FROM dbo.[{table}] WHERE [{column}]=@uid;"
             for table, column in ITEM_REFERENCES.items()
@@ -87,5 +100,8 @@ class InventoryEditor:
                 {"name": "@uid", "type": "BigInt", "value": item_uid},
                 {"name": "@quantity", "type": "Int", "value": quantity},
                 {"name": "@expected", "type": "Int", "value": expected_quantity},
+                {"name": "@reward", "type": "Int", "value": reward_id},
+                {"name": "@reward_revision", "type": "VarChar", "size": 64, "value": reward_revision},
+                {"name": "@target", "type": "Int", "value": character_id},
             ],
         )

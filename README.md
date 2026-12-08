@@ -12,11 +12,13 @@ You need **64-bit Windows**, a browser such as Edge/Chrome, and roughly **15 GB
 free disk space** for downloads, the game and prerequisites. No separate Python
 installation or developer tools are needed.
 
-1. Open the [full Windows release](https://github.com/Whystech/OpenRivals/releases/tag/v0.2.0)
+1. Open [Releases](https://github.com/Whystech/OpenRivals/releases)
    while signed into a GitHub account with access to this private repository.
+   Choose the newest **full Windows bundle**, including prereleases if appropriate.
 2. Download these files into the **same folder**:
-   - `OpenRivals-Setup-0.2.0.exe`
-   - **All five** `OpenRivals-0.2.0-runtime.part001` through `.part005` files.
+   - `OpenRivals-Setup-<version>.exe`
+   - **Every** `OpenRivals-<version>-runtime.partNNN` file from that same release.
+     Do not mix versions; the number of parts can change.
 3. Run the Setup EXE and choose a **new, writable folder**. The default is
    `%LOCALAPPDATA%\OpenRivals`. **Do not unpack or join the parts yourself.**
 4. When the dashboard opens, go to **Server & panel > Install / set up**.
@@ -40,18 +42,50 @@ You do not need to find game files, install SQL manually or run SQL commands.
 3. Launch the game from **Play**.
 
 Solo play runs a real local server and does not require an online game service.
+You do not need to host a multiplayer session, open an inbound firewall port,
+or forward any router ports to play solo.
 Keep the dashboard open while playing. Exit the game normally before stopping
 its servers or closing the dashboard.
+
+**Rate presets are not implemented:** XP, drop and SPI multiplier presets are
+saved settings only; they do not affect gameplay. The separate NPC population
+and respawn controls are implemented and apply after restarting local servers.
+
+### Stop, restart or recover game servers
+
+Open **Server & panel > Local server runtime**:
+
+- **Stop all game servers** closes this installation's five native server
+  processes, including leftovers detected after an unsafe dashboard exit.
+- **Restart game servers** stops them first, then starts a fresh run with your
+  saved NPC settings. It will not start duplicates or restart after failed shutdown.
+- Exit the game first. An idle hosting session ends automatically; connected
+  friends must exit before these controls stop their shared world. A surviving
+  client also blocks recovery after reopening the dashboard.
+
+Controls load independently of database checks, so a SQL timeout does not block
+Stop all. Detection verifies exact executable paths and retains process handles;
+it never kills unrelated processes by name. Shutdown is graceful, not a forced
+kill. If Windows denies inspection or a server will not close, the error is shown
+and restart is blocked. These controls do not stop or restart SQL Server itself,
+and cannot recover progress lost during a crash.
 
 ## Play with friends
 
 Both PCs need the **same build** and completed first-run setup.
 
-- **Host:** start your local world, then use **Host this world** in **Play**.
-  Choose your LAN address. Internet friends: enable **Allow Internet friends**
-  and forward **TCP 15105** on your router to this PC; share your public IPv4.
-- **Join:** exit your game, enter the **Host IP address**, and click **Join**.
-  Your local servers stop automatically. Optional custom port: `IP:port`.
+- **Host:** start your local world, then choose **Hosting access** in **Play**:
+  - **Local only** (default): stays on this PC; no peer firewall changes or
+    router forwarding. Other PCs cannot join.
+  - **Local network**: choose your LAN address and allow Windows firewall setup
+    if needed. Friends on the same network use that address; no router forwarding.
+  - **Internet friends**: choose your LAN address, allow Windows firewall setup
+    if needed, and forward **TCP 15105** on your router to this PC.
+    Share your public IPv4 address or a domain whose DNS points to it.
+  Then click **Host this world**.
+- **Join:** exit your game, enter the **Host address**, such as `192.168.1.10`
+  or `openrivals.com`, and click **Join**. No port needs to be typed: OpenRivals
+  uses **15105** automatically. Your local servers stop automatically.
 
 Your local pilot is uploaded when joining. Progress is checkpointed back to
 your PC about every four minutes while synchronization is healthy, with a final
@@ -61,6 +95,8 @@ locally is protected; the dashboard shows recovery actions.
 This is trusted private co-op, **not public-server or anti-cheat software**.
 Do not forward SQL, dashboard or native game ports. CGNAT may prevent hosting.
 Real two-PC/Internet acceptance is still outstanding.
+These controls describe the current source; an older release EXE does not
+acquire them just because `main` has changed. Both players need an updated build.
 
 ## Saves and updates
 
@@ -69,10 +105,11 @@ Source builds after v0.2.0 include an **offline inventory editor** under
 cargo. Exit the game and stop servers first; edits create portable checkpoints.
 Catalogue searches support item-type/required-level filters and small hover previews.
 
-Maintainers: run `python BuildRelease.py` for a version-name window. It tests and
-builds the current checkout into `Releases\VersionX.X`, ready for manual GitHub
-upload. Full builds require the matching runtime and build prerequisites; see
-the [developer guide](docs/DEVELOPMENT.md#repeatable-release-launcher).
+An account can contain up to **three native characters**. The inventory slot
+selector shows each character's equipment, cargo and warehouse compartment.
+Portable checkpoints and multiplayer transfers carry the **entire account roster**,
+with separate character progression and shared balances transferred once.
+Both peers need this updated build for multi-character saves.
 
 - **Keep your installed `data` folder and local SQL databases.** Do not delete
   them to get past a setup error.
@@ -84,7 +121,10 @@ the [developer guide](docs/DEVELOPMENT.md#repeatable-release-launcher).
 
 ## Current verification
 
-- **190 tests passed; 11 skipped.**
+- The release builder runs the full Python test suite before packaging.
+- Three-character SQL save round trips through two encrypted host sessions,
+  including secondary-character changes, have been tested. Native live-commit
+  acknowledgements were simulated in that test.
 - Full source-mode installation verifies every release part and installed file.
 - Clean database seeds contain templates, not existing players or accounts.
 - Standalone EXE execution, fresh-Windows setup and two-PC acceptance remain
@@ -94,6 +134,160 @@ The repository and release are private. The bundle does not establish permission
 for public redistribution.
 
 ## Developers
+
+Installing a release and cloning source are **different things**. The installer
+provides a playable game, not a Git checkout. `git pull` only works after cloning
+the repository. Pulling source does **not** update an already-built EXE or an
+already-published release.
+
+After changing Python source, close and reopen the dashboard process to load it.
+Refreshing only the browser can show new controls while the old backend is still
+running. Exit the game first and use **Stop all game servers** before closing.
+
+### Build another release on an already prepared PC
+
+Use your existing prepared **repository folder**, not the installed EXE folder.
+For example, on the original build PC:
+
+1. Exit the game, return any away pilot to solo, stop hosting and stop the native
+   servers using the dashboard.
+2. Open PowerShell in your checkout:
+
+   ```powershell
+   Set-Location 'C:\ACE Online\OpenRivals'
+   git status --short
+   git pull --ff-only origin main
+   ```
+
+   Commit your work before pulling if it overlaps incoming changes; do not
+   discard it. If Git reports an error, resolve it before continuing.
+3. Make your changes, then test them:
+
+   ```powershell
+   python -m unittest discover -s tests
+   ```
+
+   If dependencies changed, install the checkout's declared build dependencies:
+   `python -m pip install -e ".[build]"`.
+4. Commit and push the source you intend to release. On `main`, for example:
+
+   ```powershell
+   git add .
+   git --no-pager diff --cached --stat
+   git commit -m "Describe your changes"
+   git push origin main
+   ```
+
+   Review the staged file list before committing; keep secrets out of source.
+   Contributors without write access should push to their fork/branch and have
+   their PR merged first.
+5. Build from the same commit:
+
+   ```powershell
+   python BuildRelease.py
+   ```
+
+   Enter a **new** version/folder name, for example **`Version0.2.3`**.
+   Or skip the input window with `python BuildRelease.py --version 0.2.3`.
+   The example is not a permanent version: use the next unused version for
+   each release. Existing output folders are never overwritten.
+6. Wait for **Release ready**. The script runs tests again, rebuilds the Python
+   application, exports clean template-only SQL seeds, and packages the matched
+   runtime into **`Releases\Version0.2.3`**. A failed build is not a release.
+7. Open [GitHub Releases](https://github.com/Whystech/OpenRivals/releases) and
+   select **Draft a new release**:
+   - Create a new tag, such as **`v0.2.3`**, targeting the exact pushed commit
+     built above. `main` is fine only if it still points at that commit.
+   - Upload **every file** in `Releases\Version0.2.3`: setup EXE, **all** runtime
+     parts, `bundle-manifest.json`, native-source ZIP and `SHA256SUMS.txt`.
+   - Add release notes; mark it as a **prerelease** while acceptance is pending.
+   - Publish, then download/install and test on a permitted test PC.
+
+The script does **not** commit, push, tag or upload anything. Its version input
+labels the release assets/manifest; it does not edit `pyproject.toml`.
+It rebuilds Python, **not native C++**: compile and deploy intentional native
+changes into the matching runtime before packaging.
+
+### Starting from scratch: install, clone, change, release
+
+1. Follow [Download and install](#download-and-install) and complete dashboard
+   setup once. Confirm solo play works. Keep your installer/downloads and back
+   up saves before development.
+2. Install **Git** and **64-bit Python 3.11+** on the build PC. Clone the source
+   into a separate, writable build workspace (or your fork):
+
+   ```powershell
+   git clone https://github.com/Whystech/OpenRivals.git C:\Projects\OpenRivals
+   Set-Location C:\Projects\OpenRivals
+   python -m pip install -e ".[build]"
+   ```
+
+   Repository access is required. On later visits, use `git pull --ff-only`
+   inside this checkout, not inside the installed game directory.
+3. Close the game, stop hosting/native servers and close the installed dashboard.
+   Copy the installed **runtime assets**, not its personal `data`, into this
+   fresh checkout. Copy its official offline installer media as build inputs:
+
+   ```powershell
+   $Installed = Join-Path $env:LOCALAPPDATA 'OpenRivals'
+   Copy-Item -LiteralPath "$Installed\runtime" -Destination . -Recurse
+   New-Item -ItemType Directory -Path build\sql-media -Force
+   Copy-Item -LiteralPath "$Installed\installers\SQLEXPR_x64_ENU.exe" -Destination build\sql-media
+   Copy-Item -LiteralPath "$Installed\installers\directx_Jun2010_redist.exe" -Destination build\sql-media
+   ```
+
+   Set `$Installed` to your actual install folder if different. These commands
+   are for a **fresh** clone without a runtime; do not overwrite a prepared
+   checkout's runtime or compiled changes. Keep the SQL service installed/running.
+   This checkout is a **build workspace**, not a second configured game install.
+   Do not run setup or native servers from both locations. The original game's
+   SQL, firewall rules and private configuration remain tied to its install path.
+4. Restore the **matching native source** from provenance. The source checkout
+   alone contains neither the game assets nor the complete native Git tree.
+   Use `native` from this repository only when it matches the downloaded
+   runtime; otherwise extract the matching release's native-source ZIP and use
+   that folder as `$Native`:
+
+   ```powershell
+   $Native = Join-Path (Get-Location) 'native'
+   $Snapshot = Get-Content "$Native\snapshot.json" -Raw | ConvertFrom-Json
+   foreach ($Server in $Snapshot.deployed_servers.PSObject.Properties) {
+       $Binary = Join-Path (Get-Location) "runtime\Server46\Bin\$($Server.Name).exe"
+       if ((Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash -ne $Server.Value) {
+           throw "Runtime/source mismatch: $($Server.Name). Use matching release provenance."
+       }
+   }
+   git clone $Snapshot.upstream source
+   git -C source checkout --detach $Snapshot.base_commit
+   git -C source apply "$Native\changes.patch"
+   Copy-Item -Path "$Native\added\*" -Destination source -Recurse -Force
+   ```
+
+   Stop if any command fails. Do not mix arbitrary upstream files with deployed
+   binaries. Only clone native sources you have permission to use.
+5. Full packaging also needs **Windows PowerShell SQLPS/SMO** and access to the
+   dedicated `.\OPENRIVALS` SQL instance created by setup:
+
+   ```powershell
+   powershell.exe -NoProfile -Command "Import-Module SQLPS -DisableNameChecking -ErrorAction Stop"
+   ```
+
+   If the module is missing, install Microsoft SQL Server tooling that provides
+   SQLPS/SMO before continuing. Playable prerequisites are not a guarantee of
+   developer tooling. Build using a Windows account allowed to create, back up
+   and drop the temporary seed databases. Existing player databases are not
+   replaced by the exporter.
+6. Make changes in the cloned source, run tests, commit/push and follow steps
+   **5-7** of [Build another release](#build-another-release-on-an-already-prepared-pc).
+   Test the resulting full bundle on another PC; a source edit does not alter
+   the original installed EXE. For a dashboard-only artifact, use
+   `python BuildRelease.py --version 0.2.3 --application-only`; this does not
+   include the game or a complete installer.
+
+The large build inputs and personal files are Git-ignored. Never upload
+`data`, credentials, private keys or a hand-zipped live installation. Publish
+only the sanitized output from the builder. Keep existing saves/databases:
+the full installer is for a new destination, not an in-place update.
 
 See the [developer and technical reference](docs/DEVELOPMENT.md) for source
 setup, builds, native patches, tests and implementation details.

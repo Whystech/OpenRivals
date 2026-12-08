@@ -207,8 +207,117 @@ def request_close(process, name):
         raise ctypes.WinError(ctypes.get_last_error())
     if len(matched) != 1:
         raise OSError(f"Could not uniquely identify the native control window for owned {name} (PID {process.pid}).")
+    if process.poll() is not None:
+        return
     if not user32.PostMessageW(matched[0], 0x0010, 0, 0):
         raise ctypes.WinError(ctypes.get_last_error())
+
+
+class DetectedProcess:
+    def __init__(self, pid, expected_path):
+        self.pid = pid
+        self.returncode = None
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.kernel.OpenProcess.restype = wintypes.HANDLE
+        self.kernel.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        self.kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.kernel.WaitForSingleObject.restype = wintypes.DWORD
+        self.kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.handle = self.kernel.OpenProcess(0x1000 | 0x100000, False, pid)
+        if not self.handle:
+            code = ctypes.get_last_error()
+            if code == 87:
+                raise ProcessLookupError(f"PID {pid} already exited.")
+            raise ctypes.WinError(code)
+        try:
+            path = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(path))
+            if not self.kernel.QueryFullProcessImageNameW(self.handle, 0, path, ctypes.byref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if Path(path.value).resolve() != Path(expected_path).resolve():
+                raise RuntimeSetupError(f"PID {pid} changed executable identity. Refresh detection before retrying.")
+        except (OSError, RuntimeError):
+            self.close_handle()
+            raise
+
+    def poll(self):
+        if self.returncode is not None:
+            return self.returncode
+        result = self.kernel.WaitForSingleObject(self.handle, 0)
+        if result == 258:
+            return None
+        if result != 0:
+            raise ctypes.WinError(ctypes.get_last_error())
+        code = wintypes.DWORD()
+        if not self.kernel.GetExitCodeProcess(self.handle, ctypes.byref(code)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.returncode = code.value
+        return self.returncode
+
+    def wait(self, timeout):
+        if self.poll() is None:
+            result = self.kernel.WaitForSingleObject(self.handle, int(timeout * 1000))
+            if result == 258:
+                raise subprocess.TimeoutExpired(f"PID {self.pid}", timeout)
+            if result != 0:
+                raise ctypes.WinError(ctypes.get_last_error())
+        return self.poll()
+
+    def close_handle(self):
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+
+
+def detect_native_processes():
+    if sys.platform != "win32":
+        raise RuntimeSetupError("Native server recovery requires Windows.")
+    names = {f"{name}.exe".casefold(): name for name, _ in SERVERS}
+    filters = " OR ".join(f"Name='{name}.exe'" for name, _ in SERVERS)
+    script = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+              f'Get-CimInstance Win32_Process -Filter "{filters}" | '
+              "Select-Object Name,ProcessId,ExecutablePath | ConvertTo-Json -Compress")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, text=True, encoding="utf-8", timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if result.returncode:
+        raise RuntimeSetupError("Windows could not inspect native servers. Check process permissions and retry.")
+    rows = json.loads(result.stdout) if result.stdout.strip() else []
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        raise RuntimeSetupError("Windows returned an invalid native-process list.")
+    detected = []
+    try:
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get("Name"), str)
+                    or type(row.get("ProcessId")) is not int):
+                raise RuntimeSetupError("Windows returned an invalid native-process identity.")
+            name = names.get(row["Name"].casefold())
+            if name is None:
+                continue
+            path = row.get("ExecutablePath")
+            if not isinstance(path, str) or not path:
+                raise RuntimeSetupError(f"Cannot verify the executable path for PID {row['ProcessId']}. No process was stopped.")
+            expected = SERVER / "Bin" / f"{name}.exe"
+            if Path(path).resolve() != expected.resolve():
+                continue
+            try:
+                process = DetectedProcess(row["ProcessId"], expected)
+            except ProcessLookupError:
+                LOG.debug("Native PID %s exited during detection.", row["ProcessId"])
+                continue
+            detected.append((name, process))
+        return detected
+    except (OSError, ValueError, RuntimeError):
+        for _, process in detected:
+            process.close_handle()
+        raise
 
 
 class ProcessJob:
@@ -254,7 +363,7 @@ class ProcessJob:
 
 class GameServers:
     def __init__(self, preflight=None, spawn=None, inspect=None, close=None, job_factory=None, startup_timeout=120,
-                 monitor=None):
+                 monitor=None, discover=None):
         self.preflight = preflight or self._preflight
         self.spawn = spawn or self._spawn
         self.inspect = inspect or listeners
@@ -276,6 +385,34 @@ class GameServers:
         self.map_progress = self.monitor.snapshot()
         self.npc_settings = dict(NPC_DEFAULTS)
         self.auction_environment = {}
+        self.discover = discover or detect_native_processes
+        self.detected = []
+        self.detection_error = None
+        self.last_detection = None
+        self.restart_requested = False
+
+    def _detect(self, force=False):
+        if self.state in ("starting", "stopping"):
+            return
+        if not force and self.last_detection is not None and time.monotonic() - self.last_detection < 5:
+            return
+        self.last_detection = time.monotonic()
+        try:
+            detected = self.discover()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            self.detection_error = f"Native server detection failed: {error}"
+            LOG.error(self.detection_error)
+            return
+        for _, process in self.detected:
+            process.close_handle()
+        self.detected = []
+        managed = {process.pid for process in self.processes.values() if process.poll() is None}
+        for name, process in detected:
+            if process.pid in managed or process.poll() is not None:
+                process.close_handle()
+            else:
+                self.detected.append((name, process))
+        self.detection_error = None
 
     def _preflight(self):
         marker = json.loads((PRIVATE / "runtime.json").read_text(encoding="utf-8"))
@@ -321,6 +458,8 @@ class GameServers:
 
     def snapshot(self):
         with self.lock:
+            if self.state in ("stopped", "failed"):
+                self._detect()
             if self.state == "running":
                 exited = [name for name, process in self.processes.items() if process.poll() is not None]
                 if exited:
@@ -329,8 +468,15 @@ class GameServers:
                     self.state = "stopping"
                     self.worker = threading.Thread(target=self._stop, kwargs={"failed": True}, daemon=True)
                     self.worker.start()
+            state = self.state
+            if state in ("stopped", "failed") and (self.detected or self.detection_error):
+                state = "unknown" if self.detection_error else "detected"
             return {
-                "state": self.state, "message": self.message, "error": self.error,
+                "state": state,
+                "message": "Servers from this installation were detected. Use Stop all or Restart." if state == "detected" else self.message,
+                "error": self.detection_error or self.error,
+                "detected": [{"name": name, "pid": process.pid} for name, process in self.detected
+                             if process.poll() is None],
                 "npc": dict(self.npc_settings),
                 "startup": {
                     "completed": sum(step["state"] == "ready" for step in self.startup_steps),
@@ -355,6 +501,11 @@ class GameServers:
                 return
             if self.state == "stopping" or any(p.poll() is None for p in self.processes.values()):
                 raise RuntimeSetupError("Wait for the previous game-server processes to stop.")
+            self._detect(force=True)
+            if self.detection_error:
+                raise RuntimeSetupError(self.detection_error)
+            if self.detected:
+                raise RuntimeSetupError("Native servers from this installation are already running. Use Stop all or Restart.")
             self.state, self.message, self.error = "starting", "Checking local runtime isolation...", None
             self.npc_settings = settings
             self.processes = {}
@@ -375,6 +526,7 @@ class GameServers:
 
     def stop(self):
         with self.lock:
+            self.restart_requested = False
             if self.state in ("stopped", "stopping"):
                 return
             self.cancel.set()
@@ -384,6 +536,38 @@ class GameServers:
             self.state = "stopping"
             self.worker = threading.Thread(target=self._stop, daemon=True)
             self.worker.start()
+
+    def stop_all(self, *, restart=False, npc=None):
+        settings = npc_settings(NPC_DEFAULTS if npc is None else npc)
+        with self.lock:
+            if self.state == "starting":
+                if restart:
+                    raise RuntimeSetupError("Wait for startup to finish or stop it before restarting.")
+                self.stop()
+                return
+            if self.state == "stopping":
+                raise RuntimeSetupError("Wait for the current shutdown to finish.")
+            self._detect(force=True)
+            if self.detection_error:
+                raise RuntimeSetupError(self.detection_error)
+            self.restart_requested = restart
+            self.state, self.message = "stopping", "Stopping all verified servers from this installation..."
+            self.worker = threading.Thread(target=self._recover, args=(restart, settings), daemon=True)
+            self.worker.start()
+
+    def _recover(self, restart, settings):
+        self._stop(include_detected=True)
+        if restart:
+            with self.lock:
+                if self.state != "stopped" or not self.restart_requested:
+                    return
+                self.restart_requested = False
+                try:
+                    self.start(npc=settings)
+                except (OSError, ValueError, RuntimeError) as error:
+                    self.state, self.error = "failed", f"Server restart failed: {error}"
+                    self.message = self.error
+                    LOG.exception(self.error)
 
     def _step(self, name, state, detail):
         with self.lock:
@@ -480,7 +664,7 @@ class GameServers:
                 self.error = str(error)
             self._stop(failed=True, startup_failure=True)
 
-    def _stop(self, failed=False, startup_failure=False):
+    def _stop(self, failed=False, startup_failure=False, include_detected=False):
         errors = []
         with self.lock:
             if self.state == "starting" and self.started_at is not None:
@@ -493,6 +677,9 @@ class GameServers:
                     )
             self.state = "stopping"
             processes = list(self.processes.items())
+            if include_detected:
+                processes.extend(self.detected)
+                processes.sort(key=lambda entry: [name for name, _ in SERVERS].index(entry[0]))
         for name, process in reversed(processes):
             if process.poll() is not None:
                 continue
@@ -524,6 +711,11 @@ class GameServers:
                 self.error = None
             self.state = "failed" if failed or errors else "stopped"
             self.message = self.error if self.state == "failed" else "Local game servers stopped."
+            if include_detected and not any(process.poll() is None for _, process in self.detected):
+                for _, process in self.detected:
+                    process.close_handle()
+                self.detected = []
+            self.last_detection = None
 
     def close(self):
         self.stop()
@@ -533,3 +725,6 @@ class GameServers:
         with self.lock:
             if any(process.poll() is None for process in self.processes.values()):
                 raise RuntimeSetupError("Some game servers are still running; the panel was not shut down.")
+            self._detect(force=True)
+            if self.detected or self.detection_error:
+                raise RuntimeSetupError("Native servers could not be confirmed stopped. Use Stop all before closing the panel.")

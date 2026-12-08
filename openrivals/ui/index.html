@@ -16,6 +16,7 @@
     <symbol id="icon-world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
     <symbol id="icon-client" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M7 21h10"/></symbol>
     <symbol id="icon-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M12 6.5h5M12 17.5h5"/></symbol>
+    <symbol id="icon-events" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 11h18m-12 5 2 2 4-4"/></symbol>
   </defs></svg>
   <aside class="sidebar">
     <a class="brand" href="#play"><span class="brand-mark">OR</span><span>OPENRIVALS<small>YOUR PILOT. YOUR UNIVERSE.</small></span></a>
@@ -24,6 +25,7 @@
       <a href="#play" data-group="play"><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Play</a>
       <a href="#pilots" data-group="saves"><svg class="icon" aria-hidden="true"><use href="#icon-pilot"/></svg> Pilots &amp; saves <span id="pilot-count" class="nav-count">0</span></a>
       <a href="#worlds" data-group="world"><svg class="icon" aria-hidden="true"><use href="#icon-world"/></svg> World tools</a>
+      <a href="#events" data-group="events"><svg class="icon" aria-hidden="true"><use href="#icon-events"/></svg> Events</a>
       <a href="#display" data-group="client"><svg class="icon" aria-hidden="true"><use href="#icon-client"/></svg> Client</a>
       <a href="#setup" data-group="server"><svg class="icon" aria-hidden="true"><use href="#icon-server"/></svg> Server &amp; panel</a>
     </nav>
@@ -72,31 +74,35 @@
         <button id="launch-client" class="primary launch-action" disabled><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Launch client</button>
       </article>
       <article class="card portable-controls" id="multiplayer-card">
-        <div class="toolbar"><h2>Play together - your save travels with you</h2><span id="multiplayer-mode" class="status pending">SOLO</span></div>
+        <div class="toolbar"><h2>Play with friends</h2><span id="multiplayer-mode" class="status pending">SOLO</span></div>
         <p id="multiplayer-status" class="hint" role="status">Checking automatic checkpoint support...</p>
         <div class="multiplayer-columns">
           <div>
-            <label for="host-address">Host on this LAN address</label><select id="host-address"></select>
-            <label class="inline-check"><input id="internet-host" type="checkbox"> Allow Internet friends (forward TCP 15105 to this PC).</label>
-            <label class="inline-check"><input id="approve-peer" type="checkbox"> Approve Windows permission for the encrypted multiplayer peer port.</label>
+            <label for="host-access">Hosting access</label>
+            <select id="host-access"><option value="local">Local only - no open ports</option><option value="lan">Local network</option><option value="internet">Internet friends</option></select>
+            <div id="host-network" hidden>
+              <label for="host-address">Network address</label><select id="host-address"></select>
+              <label class="inline-check"><input id="approve-peer" type="checkbox"> Allow Windows firewall setup if needed.</label>
+            </div>
             <button id="host-world" class="secondary" disabled>Host this world</button>
-            <button id="stop-hosting" class="quiet" disabled>Stop hosting</button>
-            <label for="host-join-address">Friends join using this LAN IP</label><input id="host-join-address" readonly placeholder="Start hosting to share your IP">
-            <p class="hint">Internet friends use your public IPv4 address instead. Forward only TCP 15105 to the selected host PC. Router/ISP CGNAT can prevent incoming connections.</p>
+            <button id="stop-hosting" class="quiet" disabled hidden>Stop hosting</button>
+            <div id="host-share" hidden>
+              <label for="host-join-address">Local network address</label><input id="host-join-address" readonly>
+            </div>
+            <p id="internet-host-help" class="hint" hidden>Forward TCP 15105 to this PC. Friends use your public IP or domain name. CGNAT may prevent hosting.</p>
           </div>
           <div>
-            <label for="join-address">Host IP address</label><input id="join-address" type="text" maxlength="64" placeholder="192.168.1.10 or public IPv4[:port]" autocomplete="off" spellcheck="false">
+            <label for="join-address">Host address</label><input id="join-address" type="text" maxlength="253" placeholder="192.168.1.10 or openrivals.com" autocomplete="off" spellcheck="false">
             <button id="join-world" class="primary" disabled>Join</button>
-            <p class="hint">Exit your game first. Join stops your local world automatically, checkpoints your pilot, and connects to the host. Saves return automatically; SQL and the dashboard stay private.</p>
+            <p class="hint">Exit the game before joining.</p>
           </div>
         </div>
-        <div class="quick-links">
+        <div id="away-controls" class="quick-links" hidden>
           <button id="sync-away" class="secondary" disabled>Checkpoint now</button>
           <button id="resume-away" class="secondary" disabled>Recover connection</button>
           <button id="leave-away" class="secondary" disabled>Return to solo</button>
           <button id="recover-away" class="quiet" disabled>Host unavailable: use last local checkpoint</button>
         </div>
-        <p class="hint">Automatic local checkpoints run every four minutes while in the host world. Closing the game normally returns the received save to solo automatically. A crash can lose progress since the last acknowledged checkpoint; a red/overdue status means synchronization is not healthy. Exit the game before recovery. Guest names on a host receive a session suffix; your own pilot name is restored at home.</p>
       </article>
       <div class="launch-grid">
         <article class="card pilot-showcase">
@@ -111,12 +117,76 @@
       </div>
       <div class="notice"><strong>Your local pilot is authoritative.</strong> Use the paired Host/Join controls for automatic save transfer. Never copy a host's database over your own installation. Keep the panel open while playing remotely.</div>
     </section>
+    <section id="page-events" class="page" hidden>
+      <div class="event-hero card">
+        <div><div class="eyebrow">COMMAND CENTER / OPERATIONS CALENDAR</div><h1>A universe of events.</h1><p class="intro">See what's happening, plan the next 30 days, and bring native events back to life.</p></div>
+        <div class="event-clock"><span>HOST LOCAL TIME</span><strong id="event-clock">Checking...</strong><button id="refresh-events" class="quiet" type="button">Refresh calendar</button></div>
+      </div>
+      <p id="event-status" class="hint" role="status">Reading native event schedules...</p>
+      <div class="event-metrics">
+        <article class="card"><span class="eyebrow">ACTIVE WINDOWS</span><strong id="event-active-count">--</strong><span>Configured now</span></article>
+        <article class="card"><span class="eyebrow">UP NEXT</span><strong id="event-upcoming-count">--</strong><span>Starts in the next 30 days</span></article>
+        <article class="card"><span class="eyebrow">HAPPY HOUR</span><strong id="event-happy-count">--</strong><span>Weekly bonus rules</span></article>
+      </div>
+      <div class="event-agenda">
+        <article class="card"><div class="toolbar"><h2><span class="event-dot"></span>Active events</h2><span class="badge">NOW</span></div><div id="event-active" class="event-timeline"></div></article>
+        <article class="card"><div class="toolbar"><h2>On the horizon</h2><span class="badge">NEXT 30 DAYS</span></div><div id="event-upcoming" class="event-timeline"></div></article>
+      </div>
+      <article class="card event-happy-card">
+        <div class="toolbar"><div><div class="eyebrow">RECURRING BONUSES</div><h2>Happy Hour flight plan</h2></div><span class="badge">WEEKLY</span></div>
+        <p class="hint">Weekday times repeat inside each nation's overall event period. The first matching rule wins within a nation; all-nation bonuses can also apply. Native pilot eligibility and level limits still apply.</p>
+        <p class="hint">XP example: native bonus 25 means +2,500% bonus, or 26x base XP from that rule alone. This is not a decimal 2.5%; other eligible bonuses may add to it.</p>
+        <div class="event-table-wrap"><table class="event-table"><thead><tr><th>Day / host time</th><th>Nation</th><th>Levels</th><th>XP bonus</th><th>Drop bonus</th><th>SPI / WP bonus</th></tr></thead><tbody id="event-happy-hours"></tbody></table></div>
+      </article>
+      <div class="section-title"><h2>Event catalogue</h2><span>NATIVE RULES / CUSTOM DATES</span></div>
+      <p class="hint">Set a period to replace an event's existing dates, not create duplicate spawns. Previous rows are recorded in SQL history. Variant family names do not repair missing native spawn definitions. Item rewards are listed separately below.</p>
+      <div class="event-workbench">
+        <div>
+          <div class="event-filters">
+            <div><label for="event-search">Find an event</label><input id="event-search" type="search" placeholder="Santa, Vipera, Happy Hour..." maxlength="100"></div>
+            <div><label for="event-kind">Category</label><select id="event-kind"><option value="">All categories</option><option value="monster">Monster events</option><option value="happy_hour">Happy Hour periods</option></select></div>
+            <div><label for="event-filter">Availability</label><select id="event-filter"><option value="">All events</option><option value="expired">Expired</option><option value="active">In date window</option><option value="upcoming">Scheduled</option><option value="reference">Reference only</option></select></div>
+          </div>
+          <p id="event-results" class="hint"></p>
+          <div id="event-catalogue" class="event-catalogue"></div>
+          <div class="event-pagination"><button id="event-previous" class="secondary" type="button">Previous</button><span id="event-page" class="hint"></span><button id="event-next" class="secondary" type="button">Next</button></div>
+        </div>
+        <form id="event-form" class="card event-scheduler">
+          <div class="eyebrow">YOUR NEXT OPERATION</div><h2 id="event-selected-name">Choose an event</h2>
+          <p id="event-selected-detail" class="hint">Select a catalogue card to review its rules and set an activation period.</p>
+          <div id="event-current-period" class="event-current-period" hidden></div>
+          <fieldset id="event-dates" disabled>
+            <legend>Activation period / host local time</legend>
+            <label for="event-start">Starts</label><input id="event-start" type="datetime-local" required>
+            <label for="event-end">Ends</label><input id="event-end" type="datetime-local" required>
+            <div class="event-presets" aria-label="Event duration"><button type="button" class="secondary" data-event-hours="1">1 hour</button><button type="button" class="secondary" data-event-hours="24">1 day</button><button type="button" class="secondary" data-event-hours="168">7 days</button><button type="button" class="secondary" data-event-hours="720">30 days</button></div>
+          </fieldset>
+          <p id="event-save-status" class="hint" role="status"></p>
+          <button id="save-event" type="submit" class="primary" disabled>Save activation period</button>
+          <a href="#setup" class="text-link">Open server controls &rarr;</a>
+        </form>
+      </div>
+      <article class="card event-rewards">
+        <div class="eyebrow">PILOT REWARDS / SEPARATE FROM WORLD EVENTS</div>
+        <h2>Level-up rewards</h2>
+        <p class="hint">Review native rewards by level. Re-grant adds another copy to the chosen pilot's cargo, including a reward already received. It does not change level, XP, completed missions or claim history. Clients and servers must be stopped; before/after checkpoints and a grant audit are recorded.</p>
+        <div class="event-filters">
+          <div><label for="reward-search">Find a reward</label><input id="reward-search" type="search" maxlength="100" placeholder="Reward name, item ID or level"></div>
+          <div><label for="reward-group">Reward group</label><select id="reward-group"><option value="level_rewards">Level-up rewards</option><option value="item_rewards">Daily / one-time rewards</option></select></div>
+          <div><label for="reward-pilot">Re-grant to pilot</label><select id="reward-pilot"><option value="">Choose a saved game pilot</option></select></div>
+        </div>
+        <p id="reward-status" class="hint" role="status">Reading native rewards...</p>
+        <div class="event-table-wrap"><table class="event-table reward-table"><thead><tr><th>Level</th><th>Reward</th><th>Quantity</th><th>Eligibility</th><th>Action</th></tr></thead><tbody id="reward-list"></tbody></table></div>
+        <div class="event-pagination"><button id="reward-previous" class="secondary" type="button">Previous</button><span id="reward-page" class="hint"></span><button id="reward-next" class="secondary" type="button">Next</button></div>
+      </article>
+    </section>
     <section id="page-pilots" class="page" hidden>
       <div class="eyebrow">PILOTS &amp; SAVES</div><h1>Your hangar.</h1>
       <p class="intro">Choose a pilot, edit its portrait and offline balances, or inspect its equipment. One identity for your local adventure.</p>
       <div class="notice">Launcher profiles and real SQL game saves are shown separately below. New game pilots start in the tutorial. File transfers below require the client and servers stopped. Play's Host/Join controls handle automatic remote checkpoints and return to solo.</div>
       <article class="card portable-controls">
-        <div class="toolbar"><h2>Portable pilot checkpoints</h2><button id="export-save" class="secondary" disabled>Checkpoint &amp; export selected pilot</button></div>
+        <div class="toolbar"><h2>Portable account checkpoints</h2><button id="export-save" class="secondary" disabled>Checkpoint &amp; export pilot account</button></div>
+        <p class="hint">One portable save includes every character on this pilot's account, with separate gear, cargo, warehouse compartments and progression. Host/Join carries the same account roster between compatible servers; shared balances are transferred once.</p>
         <p id="portable-status" class="hint" role="status">Checking portable-save support...</p>
         <form id="import-save-form">
           <label for="import-save-file">Import an OpenRivals checkpoint</label>
@@ -146,10 +216,22 @@
           <p id="pilot-picture-status" class="hint" role="status">Edit a pilot to load its native pictures.</p>
           <fieldset id="pilot-wallet" hidden disabled>
             <legend>Saved balances</legend>
-            <label for="pilot-spi">SPI</label><input id="pilot-spi" name="spi" type="number" min="0" max="2000000000" step="1" required>
-            <label for="pilot-cash">Credits</label><input id="pilot-cash" name="cash" type="number" min="0" max="2000000000" step="1" required>
-            <label for="pilot-mileage">Mileage points</label><input id="pilot-mileage" name="mileage" type="number" min="0" max="2000000000" step="1" required>
-            <p class="hint">Offline saves only. Credits and mileage belong to the account; SPI belongs to this pilot. Mileage is a separate local wallet, not web points or war points. The publisher's web-only Suba Shop is not included.</p>
+            <label for="pilot-spi">SPI</label>
+            <input id="pilot-spi-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="spi" aria-label="SPI slider" aria-controls="pilot-spi">
+            <input id="pilot-spi" name="spi" type="number" min="0" max="2000000000" step="1" required>
+            <label for="pilot-cash">Credits</label>
+            <input id="pilot-cash-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="cash" aria-label="Credits slider" aria-controls="pilot-cash">
+            <input id="pilot-cash" name="cash" type="number" min="0" max="2000000000" step="1" required>
+            <label for="pilot-mileage">Mileage points</label>
+            <input id="pilot-mileage-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="mileage" aria-label="Mileage points slider" aria-controls="pilot-mileage">
+            <input id="pilot-mileage" name="mileage" type="number" min="0" max="2000000000" step="1" required>
+            <label for="pilot-war_points">War Points</label>
+            <input id="pilot-war_points-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="war_points" aria-label="War Points slider" aria-controls="pilot-war_points">
+            <input id="pilot-war_points" name="war_points" type="number" min="0" max="2000000000" step="1" required>
+            <label for="pilot-racing_points">Racing Points</label>
+            <input id="pilot-racing_points-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="racing_points" aria-label="Racing Points slider" aria-controls="pilot-racing_points">
+            <input id="pilot-racing_points" name="racing_points" type="number" min="0" max="2000000000" step="1" required>
+            <p class="hint">Offline saves only. All five balances support whole numbers from 0 to 2,000,000,000; type an exact amount or use its slider. Credits and mileage belong to the account; SPI, War Points and Racing Points belong to this pilot. Mileage is a separate local wallet, not web points or war points. The publisher's web-only Suba Shop is not included.</p>
           </fieldset>
           <p class="hint">Existing game pilots: name and gender apply on next login; exit the game first. Preferred gear/nation remain launcher preferences, not gear conversions or nation changes.</p>
           <button id="save-pilot" class="primary" type="submit">Create profile</button>
@@ -179,7 +261,7 @@
           </details>
           <fieldset id="rates-fields">
             <legend>Local rate preset</legend>
-            <p class="hint">Saved only. Game-rate integration is not implemented yet.</p>
+            <p class="hint">Not implemented: XP, drop and SPI presets do not affect gameplay. NPC spawning controls below work separately.</p>
             <div class="rate-inputs">
               <div><label for="rate-xp">Experience &times;</label><input id="rate-xp-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-xp" aria-label="Experience multiplier"><input id="rate-xp" name="experience" type="number" min="0.1" max="1000" step="any" required></div>
               <div><label for="rate-drops">Drops &times;</label><input id="rate-drops-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-drops" aria-label="Drops multiplier"><input id="rate-drops" name="drops" type="number" min="0.1" max="1000" step="any" required></div>
@@ -274,6 +356,11 @@
         <p id="inventory-message" role="status">Select a pilot with a real game character to view its equipment and cargo.</p>      </article>
       <div id="inventory-content" hidden>
         <div class="toolbar"><h2 id="inventory-title"></h2><button id="refresh-inventory" class="secondary">Refresh inventory</button></div>
+        <section class="card account-inventory" aria-labelledby="inventory-slots-title">
+         <div class="section-title"><h2 id="inventory-slots-title">Account gear slots</h2><span id="inventory-slot-count"></span></div>
+         <p class="hint">This EP4.6 build supports three character slots, not one slot per gear class. Select a character to inspect its own saved loadout, cargo and warehouse compartment. Slots are not restricted to a particular gear class.</p>
+         <div id="inventory-slots" class="inventory-slots" role="group" aria-label="Account characters"></div>
+        </section>
         <p class="hint">Last saved database snapshot, not live server memory. Exit the game and stop local servers to edit.</p>
         <p id="inventory-editor-status" class="hint" role="status"></p>
         <div class="inventory-layout">
@@ -304,6 +391,7 @@
                   <input id="inventory-add-quantity" type="number" min="1" max="2000000000" step="1" value="1" required>
                   <button type="submit">Add to cargo</button>
                 </fieldset>
+                <p id="inventory-add-status" class="hint" role="status"></p>
               </form>
             </article>
             <article id="inventory-edit-card" class="card" hidden>
@@ -326,12 +414,15 @@
             </article>
             <article class="card">
               <div class="inventory-tools">
-                <h2>Equipment &amp; cargo</h2>
+                <h2 id="inventory-storage-title">Equipment &amp; cargo</h2>
                 <div role="group" aria-label="Inventory view">
                   <button id="inventory-list-view" class="secondary" aria-pressed="true">List</button>
                   <button id="inventory-gallery-view" class="secondary" aria-pressed="false">Gallery</button>
                 </div>
               </div>
+              <label for="inventory-storage">Storage compartment</label>
+              <select id="inventory-storage"><option value="cargo">Character equipment &amp; cargo</option><option value="warehouse">Character warehouse (read-only)</option></select>
+              <p class="hint">Cargo and equipment belong to this character. Warehouse compartments also retain their character owner; the native warehouse can access other characters' compartments on the same account. They are never merged here.</p>
               <label for="inventory-search">Find an item</label>
               <input id="inventory-search" type="search" placeholder="Search name or item number">
               <label for="inventory-type">Item type</label>
@@ -399,10 +490,12 @@
         </div>
         <div class="server-buttons">
           <button id="start-servers" class="primary" disabled>Start local servers</button>
-          <button id="stop-servers" class="secondary" disabled>Stop local servers</button>
+          <button id="stop-servers" class="secondary" disabled>Stop all game servers</button>
+          <button id="restart-servers" class="secondary" disabled>Restart game servers</button>
           <a class="secondary" href="#play">Back to launch</a>
         </div>
         <p class="hint">Exit the game normally before stopping its servers or the panel. Local isolation remains in place; these controls do not enable remote hosting.</p>
+        <p class="hint">After an unsafe dashboard exit, leftover servers from this installation are detected automatically. Stop all closes them normally; Restart starts a fresh run only after shutdown succeeds. SQL and unrelated processes are not stopped.</p>
         <details class="advanced-settings"><summary>Managed processes</summary><ul id="server-processes" class="hint"></ul></details>
       </article>
       <div class="section-title"><h2>Installation diagnostics</h2><span>READ-ONLY CHECKS</span></div>

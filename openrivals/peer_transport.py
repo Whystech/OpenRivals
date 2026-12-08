@@ -14,7 +14,7 @@ import struct
 import threading
 
 from .save_checkpoints import MAX_CHECKPOINT_BYTES
-from .storage import ValidationError
+from .storage import ValidationError, hostname
 
 
 LOG = logging.getLogger("openrivals")
@@ -22,21 +22,23 @@ MAX_MESSAGE = MAX_CHECKPOINT_BYTES + 65536
 
 
 def peer_endpoint(value):
-    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 64:
-        raise ValidationError("Enter the host IPv4 address, optionally followed by :port.")
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 259:
+        raise ValidationError("Enter the host IP address or domain name.")
     address, separator, port = value.strip().partition(":")
     try:
-        parsed = ipaddress.IPv4Address(address)
-        if parsed.is_unspecified or parsed.is_multicast or str(parsed) == "255.255.255.255":
-            raise ValueError("Not a host address.")
+        address = hostname(address).lower()
+        if all(char in "0123456789." for char in address):
+            address = str(ipaddress.IPv4Address(address))
+            if address == "255.255.255.255":
+                raise ValueError("Not a host address.")
         if separator and (not port.isascii() or not port.isdecimal() or len(port) > 5):
             raise ValueError("Invalid port.")
         number = int(port) if separator else 15105
         if not 1 <= number <= 65535:
             raise ValueError("Invalid port.")
     except ValueError as error:
-        raise ValidationError("Enter a valid host IPv4 address and TCP port (1-65535).") from error
-    return str(parsed), number
+        raise ValidationError("Enter a valid host IP address or domain name.") from error
+    return address, number
 
 
 def read_exact(connection, size):

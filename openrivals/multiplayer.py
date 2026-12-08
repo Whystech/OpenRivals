@@ -12,7 +12,7 @@ import uuid
 
 from .native_save import NativeSaveError
 from .peer_transport import PeerClient
-from .portable_saves import fingerprint, schema_query, validate_payload
+from .portable_saves import fingerprint, guest_character_names, schema_query, validate_payload
 from .save_checkpoints import CheckpointStore, _identifier, _validate
 from .storage import ValidationError, atomic_json_write, extended_path
 
@@ -90,6 +90,11 @@ class HostedPilots:
                 self._save(record)
             if record["stage"] == "provisioning":
                 record["shadow"] = self.saves.install_guest(seed, record["shadow_id"])
+                names = guest_character_names(seed["payload"], record["shadow_id"])
+                record["character_names"] = {
+                    names[row["UniqueNumber"]]: row["CharacterName"]
+                    for row in seed["payload"]["tables"]["td_Character"]
+                }
                 record["stage"] = "playing"
                 self._save(record)
             return {"session": record["session"], "identity": self.saves.database.login_identity(record["shadow_id"])}
@@ -133,7 +138,12 @@ class HostedPilots:
     def _capture(self, record):
         payload = copy.deepcopy(self.saves.live_payload(record["shadow"]))
         payload["profile"] = record["profile"]
-        payload["tables"]["td_Character"][0]["CharacterName"] = record["profile"]["name"]
+        names = record.get("character_names", {})
+        for row in payload["tables"]["td_Character"]:
+            if row["UniqueNumber"] == payload["owner"]["character"]:
+                row["CharacterName"] = record["profile"]["name"]
+            else:
+                row["CharacterName"] = names.get(row["CharacterName"], row["CharacterName"])
         return payload
 
     def before_logout(self, token):

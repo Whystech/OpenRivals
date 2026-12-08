@@ -13,14 +13,14 @@ paired multiplayer uses cryptography for its local TLS identity.
 
 ## Windows download
 
-The **private v0.2.0 full release** includes the exact deployed client assets,
+The **private v0.2.3 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.2.0.exe` and **every**
-   `OpenRivals-0.2.0-runtime.partNNN` asset from the private release into the
+1. Download `OpenRivals-Setup-0.2.3.exe` and **every**
+   `OpenRivals-0.2.3-runtime.partNNN` asset from the private release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -98,8 +98,15 @@ Database initialization extends the existing `[Hologram Card] Capsule` reward
 pool (206) to every monster definition in the world catalogue. Existing cards,
 capsule rewards, weights and monster-drop rates are preserved. Missing targets
 receive one canonical reward rather than every duplicate card variant.
-New cards retain the standard 30-minute B/M/I card rules and bonuses; they are
-capsule-only, with no cash/SPI shop price. Unnamed NPCs receive numbered names.
+New cards allow all four gears (A/B/M/I), retain the standard 30-minute duration
+and bonuses, and are capsule-only, with no cash/SPI shop price. Their names start
+with `[Hologram Card - Extra]`; monster names are shortened to fit the native
+39-byte limit. Numeric model IDs live in the description, not in place of the
+creature name. The description and dashboard catalogue/inventory retain the
+full known creature name; source definitions without names are explicitly
+labelled `Unnamed NPC` / `Unnamed creature`, not assigned invented pet names.
+Initialization also updates previously generated cards to these rules without
+changing original cards, item IDs, owned stacks or capsule reward weights.
 
 Generated item IDs are `10000000 + monster ID`, stable across installations and
 portable saves. Conflicts abort the transaction instead of replacing items.
@@ -129,6 +136,11 @@ the dedicated local database. Their catalogue edits are transactionally rolled
 back and do not create or modify pilots or inventory.
 
 ## Repeatable release launcher
+
+For an ordered first-PC setup, install-to-checkout workflow and GitHub publishing
+checklist, follow [the README release guide](../README.md#developers). A release
+installation is not a Git clone; copying runtime assets into a separate checkout
+prepares build inputs, not a second managed installation.
 
 From any Windows checkout, install Python 3.11+ (64-bit) and run
 `python -m pip install -e ".[build]"` once. Run `python BuildRelease.py` from the
@@ -166,6 +178,36 @@ python BuildRelease.py --version 0.3.2 --sql-installer C:\Media\SQLEXPR_x64_ENU.
 native runtime or an all-in-one installer. It is not a full playable release.
 No dependencies are installed or device policies bypassed by the launcher.
 
+## Native server recovery
+
+**Server & panel** provides **Stop all game servers** and **Restart game servers**.
+The dashboard checks Windows process inventory for all five native executables,
+including non-listening leftovers, and accepts only exact paths under this
+installation's `runtime\Server46\Bin`. Each accepted PID is opened with query/sync
+rights, its executable path is rechecked through that handle, and the handle is
+retained for exit checks/waits. Processes from other installations are ignored;
+unverifiable identities fail closed with an explicit error. Recovery uses the
+existing PID-scoped native-window shutdown in reverse dependency order, never a
+name-based kill or forced termination.
+
+Detected leftovers block ordinary startup, client launch and offline mutations.
+Restart begins only after all verified processes close successfully, then runs
+normal preflight and native map-readiness checks with saved NPC settings. A stop
+or panel-close request cancels a queued restart. Windows job objects still cover
+new managed children; crash recovery is not a promise of a final save after a
+forced dashboard/process exit. SQL services and unrelated processes are untouched.
+
+Authenticated `POST /api/servers/action` accepts only `server.start`,
+`server.stop_all` and `server.restart`, returning lightweight status without a SQL
+snapshot. `GET /api/state?checks=defer` bootstraps the controls without accessing
+game databases; full diagnostics refresh separately without locking out controls.
+Both client and hosting/import recovery guards remain enforced.
+Stop/restart ends idle hosting automatically, with guest admission serialized
+against that decision. Connected/provisioning guests block automatic shutdown
+until they exit. The control response includes fresh multiplayer state, and
+reaching stopped refreshes database checks so offline inventory editing unlocks
+without requiring a manual page reload.
+
 ## Offline inventory editor (source builds after v0.2.0)
 
 Open **Pilots & saves > Equipment & inventory** to search normal player equipment,
@@ -180,8 +222,19 @@ Exit the client, stop hosting and stop local servers before adding
 items, changing stack quantities or removing cargo. Search remains read-only
 while servers run. Refresh the browser after restarting the updated dashboard.
 
-Edits apply only to the explicitly selected, linked local pilot. A portable
-checkpoint is written before and after each edit. Equipped/active items,
+The account slot selector shows all actual native characters belonging to the
+selected profile's account, including characters created in the original client
+without their own dashboard profile. EP4.6 `SIZE_MAX_NUM_CHARACTER` is three;
+the four gear classes are not four fixed class slots. Empty slots are informational:
+the dashboard does not create characters or change the profile's primary link.
+Equipment and cargo are character-owned. The warehouse view preserves each
+character's compartment, which the native warehouse can access within the account;
+it never combines compartments into one anonymous inventory.
+
+Edits apply only to the explicitly selected character on that linked account;
+SQL rechecks account ownership and rejects foreign characters and item UIDs.
+A full-account portable checkpoint is written before and after each edit,
+protecting the other characters too. Equipped/active items,
 warehouse/escrow, skills, pets and SPI are not edited; use the game or pilot wallet.
 Deleting cargo removes its portable item-child records too. Stale quantities and
 foreign item UIDs are rejected. Item UIDs travel as strings to preserve bigint
@@ -241,26 +294,35 @@ paired-session worker share this history.
 ### Host/Join and automatic local saves
 
 Both PCs need the same prepared build and compatible database templates/timezone.
-In **Play**, the host starts its local world, selects its assigned private LAN
-IPv4 address and clicks **Host this world**. Windows permission, if needed, adds
+Solo play requires neither multiplayer hosting nor inbound port opening.
+In **Play**, **Hosting access** defaults to **Local only**: **Host this world**
+binds its peer listener only to `127.0.0.1:15105`, with no peer firewall check,
+UAC request or firewall-rule change. This listener cannot accept other PCs.
+For friends on the LAN, choose **Local network**, select an assigned private LAN
+IPv4 address and click **Host this world**. Windows permission, if needed, adds
 only the encrypted peer listener on TCP 15105, scoped to Private/LocalSubnet by
-default. For Internet friends, explicitly select **Allow Internet friends**:
+default. For Internet friends, explicitly select **Internet friends**:
 the peer rule accepts remote addresses on the selected local interface, still
 only on the Windows Private profile and TCP 15105. Approve Windows permission
 when changing scope. Forward router TCP 15105 to that PC and share the public
-IPv4 address. CGNAT/double NAT, ISP filters and routing can prevent reachability;
+IPv4 address or a DNS name pointing to it. CGNAT/double NAT, ISP filters and routing can prevent reachability;
 the application does not reconfigure routers or disable Windows Firewall.
 
-The joining player exits their game, enters **Host IP address** (`IPv4` or
-`IPv4:port`) and clicks **Join**. The panel stops its managed local servers
-normally before connecting. The default peer port is 15105. This checkpoints the local
-pilot, uploads it and launches the original client through loopback game tunnels.
-The host imports into a fresh native guest account with remapped item IDs, never
-over an existing host pilot. Guest names receive a session suffix; the player's
-stable ID and original name are preserved in checkpoints.
+The joining player exits their game, enters **Host address** (a plain IPv4 address
+or hostname, such as `openrivals.com`) and clicks **Join**. No port entry is needed;
+the peer port defaults to 15105. Legacy `address:port` API input remains accepted
+for compatibility. The panel stops its managed local servers normally before
+connecting. This checkpoints the local
+account roster, uploads it and launches the original client through loopback game tunnels.
+The host imports all characters into a fresh native guest account with remapped
+character/item IDs, never over an existing host pilot. Each guest character name
+receives a unique session suffix; the player's stable account/profile identity
+and original character names are preserved in checkpoints. Any of the imported
+characters can be selected in the native client.
 
 Keep the panel open while playing. Every four minutes the worker requests a
-correlated native committed save, captures the 21 tables under SERIALIZABLE,
+correlated native committed save from the active character on that account,
+captures all characters' 21 personal-data tables under SERIALIZABLE,
 validates and flushes the received checkpoint to local history, and only then
 acknowledges it. Local SQL stays frozen while away. Normal game exit attempts a
 final synchronization and restores the received progress into local SQL
@@ -280,9 +342,11 @@ retry after errors/offline pilots; checkpoint age over five minutes is marked
 overdue. Disk errors, host loss or prolonged capture/lock delays can extend that
 window. Only acknowledged local progress is protected from a sudden failure.
 
-IP joining discovers the active host over TLS, validates its OpenRivals response
+Address joining discovers the active host over TLS, validates its OpenRivals response
 and remembers the first certificate in `data\private\multiplayer\known-hosts.json`.
-This is trust on first use: use an IP you trust for that initial connection.
+Domain names are normalized to lowercase and resolved by the socket connection;
+the saved identity remains pinned to the entered hostname and port, not a transient
+DNS answer. This is trust on first use: use an address you trust for that initial connection.
 Later certificate changes are rejected before sending saves or credentials;
 verify a deliberately reinstalled/replaced host before removing its saved entry
 with the panel stopped. Invalid trust files are not silently reset. Discovery
@@ -308,19 +372,35 @@ acceptance are still unverified.
 
 ### Offline portable checkpoints
 
-**Pilots & saves > Portable pilot checkpoints** can checkpoint/export the
-selected real pilot and import an OpenRivals checkpoint file. Exit the client
+**Pilots & saves > Portable account checkpoints** can checkpoint/export the
+selected pilot's entire account roster and import an OpenRivals checkpoint file. Exit the client
 and stop all native servers first. These actions copy committed SQL state;
 they never claim to flush a running pilot's in-memory progress.
 
-The versioned payload covers 21 personal-data tables: character, inventory and
+The versioned payload covers 21 personal-data tables for all account characters: character, inventory and
 personal warehouse, skill inventory, enchantments and item children, pets and
 socket references, timed/appearance items, quests, collections, quick slots,
 tutorials/unlocks, account balances, mileage and mission-credit records.
 Native account passwords and database credentials are not exported. Import
 uses the native pilot-creation path and one SQL transaction, generating local
-account/item identities and remapping child references. A real-schema import
-has been exercised with forced rollback, not against an existing pilot.
+account/character/item identities and remapping every character and item-child
+reference. Existing local character IDs are retained when restoring matching
+characters. Account-wide balances are transferred once, not copied per gear.
+
+Single-character payloads retain format 1 compatibility; multi-character
+payloads use format 2 and allow up to three distinct, same-account characters.
+Both peers advertise portable-save capability 2, so mixed old/new multiplayer
+builds are rejected before uploading a save. Inventory editing uses the same
+full-roster checkpoint history, not a local-only workaround. Native save errors
+on the active slot still abort capture; offline sibling slots do not hide an
+active slot's failed commit. The profile's linked primary character must remain
+present.
+
+An opt-in real-SQL test takes three disposable characters through two encrypted
+host sessions, edits a secondary character, returns its cargo/warehouse/War
+Points, preserves the other loadouts and local character IDs, and rejects
+cross-account item edits. Native live-commit acknowledgements are simulated in
+that test; no original-client gameplay session is claimed by this coverage.
 
 Imports check schema/collation, field types, ownership and checkpoint lineage.
 New pilot histories can be explicitly seeded; existing local histories accept
@@ -508,8 +588,11 @@ legacy cash rename procedure, which deletes them. Preferred gear/nation fields
 remain launcher preferences; this is not a gear conversion or nation switch.
 Pilot cards and the inventory loadout show saved SPI/XP and currency balances.
 Credits and web points are account-wide; war/racing points are character-wide.
-The edit form can set SPI, credits and mileage to whole numbers from 0 to
+The edit form has linked sliders and exact number inputs for SPI, credits,
+mileage, War Points and Racing Points, accepting whole numbers from 0 to
 2,000,000,000. Changes are atomic and rejected while the account is online.
+War Points and Racing Points update only the linked character's native fields;
+older API clients that omit these fields preserve their existing values.
 SPI updates only owned cargo money, never bank funds or another account's items.
 Mileage is a separate, persistent local account wallet. The
 [currency wiki](https://aceonline.fandom.com/wiki/Game_Currency) describes mileage
@@ -525,6 +608,65 @@ The dashboard stays on Python plus browser JavaScript. Runtime polling uses a
 lightweight, SQL-free status endpoint and does not rebuild pilot/world editors,
 so unsaved edits and focus survive. Full saved character data refreshes on
 explicit refresh/actions, not on every status tick.
+
+**Events** is a dedicated command-center tab with configured active windows,
+upcoming starts within the next 30 days (including recurring Happy Hour),
+the native weekday bonus table, and a searchable, paginated event catalogue.
+Dates use the SQL host's local clock, not the browser's timezone. Calendar
+availability is not a live-server delivery acknowledgement or a promise that
+every pilot meets the native eligibility rules.
+
+The authenticated `GET /api/events` reads the three native event tables;
+`POST /api/events/schedule` accepts an allowlisted catalogue key, its revision,
+and host-local `starts_at` / `ends_at` dates. Exit clients and stop local game
+servers/hosting before saving, then start servers to load the new settings.
+No native hot reload is claimed. Monster groups retain existing row IDs,
+maps, levels, probabilities, counts and exclusions: changing a period does not
+insert duplicate spawn rules. Server scope follows the prepared runtime
+(group 10061 and global group 0). Daily and one-time item rewards retain all
+eligibility settings and reward history; rescheduling does not make an already
+claimed one-time reward claimable again.
+Item rewards are not event-catalogue cards: the separate **Level-up rewards**
+table below the catalogue defaults to level-up rules, with a second view for
+daily/one-time rewards and their period controls. Hologram names are resolved
+through their actual target monster. Missing variant definitions can display
+a known family name (for example V-Vipera variant 1), but remain read-only;
+name resolution does not retarget a spawn to a different monster ID.
+
+Happy Hour activation edits the overall `DayOfWeek=7` period, not the otherwise
+ignored years on weekday rows. Calendar occurrences use the weekday/time,
+period limits, native first-match priority and level/nation descriptions.
+Existing bonus values are preserved. PC-cafe-only period templates are not
+presented as general-purpose activations. Level-up and other reward types
+without verified runtime date enforcement remain non-schedulable;
+in particular, the native level-up path does not reliably honor end dates
+after loading. They are excluded from scheduled active/upcoming counts.
+The native loader returns `EXPRate=25` unchanged, and
+`CFieldIOCPSocket::GetPlusRateExp` starts with `1 + GetExperiencePlusRate(...)`.
+The UI therefore correctly shows **+2,500% (26x base)** for that rule alone,
+not +2.5% or a final multiplier that includes other eligible bonuses.
+
+The authenticated `POST /api/events/regrant` accepts a saved `profile_id`,
+native `reward_id` and current catalogue `revision`. This is an explicit
+offline administrative re-grant, not a replay of a level transition or reset
+of native claim history. The chosen pilot must have reached the reward's
+level and match its gear/nation; extra native-only eligibility/timed-item
+requirements and unsupported inventory kinds remain blocked. The existing
+inventory transaction preserves native quantities, charge/endurance defaults
+and reward prefix/suffix codes, rechecks the full rule fingerprint under SQL
+locks, and records `atum2_db_1.dbo.OpenRivalsRewardHistory`. Existing inventory
+capacity, market/auction, ownership and online-account guards still apply.
+Before/after portable checkpoints are required. No level, XP, quest completion
+or claim-history rows are changed; repeated confirmations deliberately add
+another copy. Real grant tests use disposable pilots inside rolled-back SQL
+transactions, including affixed rewards and low-level/online/stale rejection.
+
+Period writes are transactional, reject stale revisions, validate dates and
+online accounts, and retain complete prior rows in
+`atum2_db_account.dbo.OpenRivalsEventHistory`. Read-only calendar visits do not
+create tables or change native schedules. The opt-in
+`OPENRIVALS_LIVE_SQL=1` event tests exercise real period writes inside rolled-back
+transactions and verify unchanged native conditions, audit contents and dates.
 
 **Live map** shows top-down live NPC/monster positions and a count, with an
 optional selected-pilot marker and hover details. Follow mode resolves the
@@ -952,8 +1094,10 @@ are not exposed as working features. Planned editor and SQL-backed controls:
       and configuration files, not SQL; do not present them as SQL-only switches.
 - [ ] **Missions:** rewards, requirements and availability using the native quest
       configuration, not by changing a pilot's SQL quest-completion flags.
-- [ ] **Events/calendar:** Happy Hour rates, event periods, scheduled sessions,
-      seasonal switches, and clear current/upcoming state.
+- [ ] **Events/calendar extensions:** editable Happy Hour bonus values, native
+      hot reload, and reliable timed activation for legacy level-up reward types.
+      The implemented Events tab already supports the calendar and safe native
+      event-period changes described above.
 - [ ] **Saves:** per-pilot snapshots, backups, restore, validated import/export,
       and isolated custom-world presets while retaining an untouched baseline.
 - [ ] **Friends:** host/join settings, explicit addresses/ports and access controls;

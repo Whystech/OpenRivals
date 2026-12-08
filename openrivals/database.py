@@ -114,13 +114,13 @@ class Database:
         rows = self.query(
             "atum2_db_1",
             """
-            SELECT c.UniqueNumber AS id, c.CharacterName AS name,
+            SELECT c.UniqueNumber AS id, c.AccountUniqueNumber AS account_id, c.CharacterName AS name,
                 c.UnitKind AS unit_kind, c.InfluenceType AS nation, c.Level AS level,
                 c.MapIndex AS map_id, c.Experience AS experience, p.ProfileID AS profile_id,
                 CASE c.Gender WHEN 0 THEN 'Female' WHEN 1 THEN 'Male' ELSE 'Unknown' END AS gender,
                 c.PilotFace AS pilot_face, c.WarPoint AS war_points,
                 c.RacingPoint AS racing_points, a.CashPoint AS cash,
-                a.WebPoint AS web_points, p.MileagePoints AS mileage,
+                a.WebPoint AS web_points, owner.MileagePoints AS mileage,
                 COALESCE(w.PendingCredits,0) AS pending_credits,
                 (SELECT COALESCE(SUM(CONVERT(bigint,s.CurrentCount)),0)
                     FROM dbo.td_Store AS s WHERE s.Possess=c.UniqueNumber
@@ -128,6 +128,8 @@ class Database:
                     AND s.ItemStorage=0 AND s.ItemNum=7000022) AS spi
             FROM dbo.td_Character AS c
             LEFT JOIN dbo.OpenRivalsPilot AS p ON p.CharacterUniqueNumber=c.UniqueNumber
+                AND p.AccountUniqueNumber=c.AccountUniqueNumber
+            LEFT JOIN dbo.OpenRivalsPilot AS owner ON owner.AccountUniqueNumber=c.AccountUniqueNumber
             LEFT JOIN atum2_db_account.dbo.td_Account AS a ON a.AccountUniqueNumber=c.AccountUniqueNumber
             LEFT JOIN dbo.OpenRivalsMissionCreditWallet AS w ON w.AccountUniqueNumber=c.AccountUniqueNumber
             WHERE (c.Race & 16384) = 0 ORDER BY c.UniqueNumber;
@@ -230,8 +232,9 @@ class Database:
         ):
             raise DatabaseError("Choose a native portrait matching the pilot gender.")
         if balances is not None:
-            if not isinstance(balances, dict) or set(balances) != {"spi", "cash", "mileage"}:
-                raise DatabaseError("Provide SPI, credits and mileage together.")
+            if (not isinstance(balances, dict) or not {"spi", "cash", "mileage"} <= set(balances)
+                    or set(balances) - {"spi", "cash", "mileage", "war_points", "racing_points"}):
+                raise DatabaseError("Provide SPI, credits and mileage, with optional war and racing points.")
             for label, value in balances.items():
                 if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2000000000:
                     raise DatabaseError(f"{label.capitalize()} must be a whole number between 0 and 2,000,000,000.")
@@ -277,6 +280,10 @@ class Database:
                     WHERE AccountUniqueNumber=@account;
                     UPDATE dbo.OpenRivalsPilot SET MileagePoints=@mileage
                     WHERE ProfileID=@profile;
+                    UPDATE dbo.td_Character SET
+                        WarPoint=COALESCE(@war_points,WarPoint),
+                        RacingPoint=COALESCE(@racing_points,RacingPoint)
+                    WHERE UniqueNumber=@character AND AccountUniqueNumber=@account;
                     DECLARE @money bigint=(
                         SELECT MIN(UniqueNumber) FROM dbo.td_Store WITH (UPDLOCK,HOLDLOCK)
                         WHERE Possess=@character AND AccountUniqueNumber=@account
@@ -309,8 +316,8 @@ class Database:
                 {"name": "@name", "type": "VarChar", "size": 20, "value": name},
                 {"name": "@explicit_face", "type": "Bit", "value": pilot_face is not None},
                 *[
-                    {"name": "@" + key, "type": "Int", "value": balances[key] if balances is not None else None}
-                    for key in ("spi", "cash", "mileage")
+                    {"name": "@" + key, "type": "Int", "value": balances.get(key) if balances is not None else None}
+                    for key in ("spi", "cash", "mileage", "war_points", "racing_points")
                 ],
             ],
         )
@@ -355,11 +362,14 @@ class Database:
             raise DatabaseError("The linked account does not use the supported native login format.")
         return identity
 
-    def inventory(self, character_id):
+    def inventory(self, character_id, *, storage=0):
         from .inventory import ITEM_FILTER
+        from .native_names import HOLOGRAM_COLUMNS, HOLOGRAM_JOINS, resolve_holograms
 
         if isinstance(character_id, bool) or not isinstance(character_id, int) or character_id <= 0:
             raise DatabaseError("Choose a valid game character.")
+        if type(storage) is not int or storage not in (0, 1):
+            raise DatabaseError("Choose cargo or warehouse storage.")
         tables = self.query(
             "atum2_db_1",
             f"""
@@ -368,7 +378,7 @@ class Database:
                 WHERE UniqueNumber = @character AND (Race & 16384) = 0
             ) THROW 50001, 'Game character no longer exists.', 1;
             SELECT CONVERT(varchar(20),s.UniqueNumber) AS id, s.ItemNum AS item_id, i.ItemName AS name,
-                s.CurrentCount AS quantity, s.Wear AS wear,
+                s.CurrentCount AS quantity, s.Wear AS wear, s.ItemStorage AS storage,
                 s.ItemWindowIndex AS slot, s.NumOfEnchants AS enchants,
                 i.SourceIndex AS icon_source, i.Kind AS kind,
                 i.Description AS description, i.ReqMinLevel AS required_level,
@@ -380,15 +390,17 @@ class Database:
                 CAST(dbo.atum_IsCountableItem(i.Kind) AS bit) AS countable,
                 CAST(CASE WHEN dbo.atum_IsChargableItem(i.Kind)=1 AND i.Charging>0
                     THEN 1 ELSE 0 END AS bit) AS has_charges,
-                CAST(CASE WHEN {ITEM_FILTER} AND s.Wear=0 AND s.UsingTimeStamp=0
-                    THEN 1 ELSE 0 END AS bit) AS editable
+                CAST(CASE WHEN @storage=0 AND {ITEM_FILTER} AND s.Wear=0 AND s.UsingTimeStamp=0
+                    THEN 1 ELSE 0 END AS bit) AS editable,{HOLOGRAM_COLUMNS}
             FROM dbo.td_Store AS s
             INNER JOIN dbo.td_Character AS c
                 ON c.UniqueNumber = @character AND s.Possess = c.UniqueNumber
                 AND s.AccountUniqueNumber = c.AccountUniqueNumber
             LEFT JOIN atum2_db_account.dbo.ti_ItemInfo AS i ON i.ItemNum = s.ItemNum
-            WHERE s.ItemStorage = 0 ORDER BY s.ItemWindowIndex, s.UniqueNumber;
+            {HOLOGRAM_JOINS}
+            WHERE s.ItemStorage = @storage ORDER BY s.ItemWindowIndex, s.UniqueNumber;
             """,
-            [{"name": "@character", "type": "Int", "value": character_id}],
+            [{"name": "@character", "type": "Int", "value": character_id},
+             {"name": "@storage", "type": "TinyInt", "value": storage}],
         )
-        return tables[0]
+        return resolve_holograms(tables[0])

@@ -5,10 +5,10 @@ const token = $('meta[name="panel-token"]').content;
 const labels = {
   play: "PLAY", pilots: "PILOTS & SAVES", inventory: "PILOTS & SAVES / INVENTORY",
   worlds: "WORLD TOOLS", map: "WORLD TOOLS / LIVE MAP", economy: "WORLD TOOLS / ECONOMY",
-  display: "CLIENT", setup: "SERVER & PANEL",
+  events: "EVENTS", display: "CLIENT", setup: "SERVER & PANEL",
 };
 const pageGroups = {play: "play", pilots: "saves", inventory: "saves",
-  worlds: "world", map: "world", economy: "world", display: "client", setup: "server"};
+  worlds: "world", map: "world", economy: "world", events: "events", display: "client", setup: "server"};
 let state;
 let toastTimer;
 let busy = false;
@@ -17,6 +17,8 @@ let displayDirty = false;
 let auctionLoaded = false;
 let inventoryRequest = 0;
 let inventoryKey = "";
+let inventoryContext = "";
+let inventoryCharacterId = null;
 let pollTimer;
 let stateRevision = 0;
 let panelClosed = false;
@@ -28,6 +30,13 @@ let catalogueRequest = 0;
 let pilotPictures;
 let mapScript;
 let installationTimer;
+let eventData;
+let eventSelection;
+let eventLoading = false;
+let eventPage = 0;
+let eventTimer;
+let rewardPage = 0;
+let rewardPilotKey = "";
 const equipmentSlots = ["Radar", "CPU", "Primary weapon", "Mark", "Secondary weapon", "Armor", "Engine", "Accessory", "Timed accessory", "Pet"];
 const itemTypes = {
   0: "Automatic weapons", 1: "Vulcans", 2: "Dualists", 3: "Cannons", 4: "Rifles",
@@ -123,11 +132,349 @@ function route() {
   $("#inventory-tooltip").hidden = true;
   $("#page-label").textContent = labels[current];
   if (current === "inventory" && state) loadInventory();
+  clearTimeout(eventTimer);
+  if (current === "events" && state) loadEvents();
 }
 
-function pilotArtwork(profileId, className = "") {
+function eventDateText(value) {
+  return value.slice(0, 16).replace("T", " ");
+}
+
+function eventName(value) {
+  return value.replace(/\\[a-z]/gi, "").trim();
+}
+
+function calendarEntry(key) {
+  return eventData?.catalogue.concat(eventData.item_rewards ?? []).find((entry) => entry.key === key);
+}
+
+function renderEventControls() {
+  if (!state) return;
+  const local = state.worlds.find((world) => world.id === state.selected_world)?.kind === "local";
+  const available = local && state.game.ready && state.api_features?.includes("event-calendar");
+  if (!available && eventData) {
+    clearEventCalendar();
+    $("#event-status").textContent = "Event schedules are available only for the prepared local world.";
+  }
+  const current = calendarEntry(eventSelection?.key);
+  const stale = current && current.revision !== eventSelection.revision;
+  const stopped = state.servers.state === "stopped" && ["stopped", "exited"].includes(state.client.state);
+  const hosting = Boolean(state.multiplayer?.hosting);
+  const reason = !available ? "Prepare and select the local world with the updated dashboard to use event schedules."
+    : !eventData ? "Load the event catalogue first."
+    : !eventSelection ? "Choose an event from the catalogue."
+    : stale ? "This event changed. Select it again to review the current dates."
+    : !eventSelection.editable ? eventSelection.reason
+    : !stopped || hosting ? "Exit the game and stop game servers / hosting before saving. Start them afterwards to apply."
+    : "Ready to save. Start game servers afterwards to load the new dates.";
+  $("#save-event").disabled = !available || !eventData || !eventSelection?.editable || stale || !stopped || hosting || eventLoading;
+  $("#event-dates").disabled = !available || !eventSelection?.editable;
+  $("#event-save-status").textContent = reason;
+  $("#refresh-events").disabled = !available || eventLoading;
+  renderRewardControls();
+}
+
+function renderEventTimeline(selector, entries, emptyText) {
+  const target = $(selector);
+  target.replaceChildren();
+  for (const entry of entries) {
+    const row = node("article", "event-occurrence");
+    const date = node("div", "event-date");
+    const value = entry.starts_at;
+    const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    date.append(node("strong", "", value.slice(8, 10)), node("span", "", months[Number(value.slice(5, 7)) - 1]),
+      node("span", "", value.slice(0, 4)));
+    const body = node("div");
+    body.append(node("h3", "", eventName(entry.name)), node("p", "", entry.detail));
+    const period = node("p");
+    const start = node("time", "", eventDateText(entry.starts_at));
+    const end = node("time", "", eventDateText(entry.ends_at));
+    start.dateTime = entry.starts_at;
+    end.dateTime = entry.ends_at;
+    period.append(start, document.createTextNode(" \u2192 "), end);
+    body.append(period);
+    row.append(date, body);
+    target.append(row);
+  }
+  if (!entries.length) target.append(node("p", "event-empty", emptyText));
+}
+
+function renderEventPeriod(entry) {
+  $("#event-current-period").hidden = false;
+  $("#event-current-period").textContent = "CURRENT DATES\n" + entry.windows
+    .map(([start, end]) => `${eventDateText(start)} \u2192 ${eventDateText(end)}`).join("\n");
+}
+
+function selectEvent(entry) {
+  eventSelection = entry;
+  $("#event-selected-name").textContent = eventName(entry.name);
+  $("#event-selected-detail").textContent = `${entry.detail} ${entry.rules} existing rule(s); only dates will change.`;
+  renderEventPeriod(entry);
+  $("#event-start").value = eventData.now.slice(0, 16);
+  setEventDuration(24);
+  renderEventCatalogue();
+  renderEventControls();
+  if (matchMedia("(max-width: 900px)").matches) $("#event-form").scrollIntoView({behavior: "smooth", block: "start"});
+}
+
+function setEventDuration(hours) {
+  const start = new Date(`${$("#event-start").value}Z`);
+  if (!Number.isFinite(start.getTime())) return;
+  start.setUTCHours(start.getUTCHours() + hours);
+  const pad = (value) => String(value).padStart(2, "0");
+  $("#event-end").value = `${start.getUTCFullYear()}-${pad(start.getUTCMonth() + 1)}-${pad(start.getUTCDate())}T${pad(start.getUTCHours())}:${pad(start.getUTCMinutes())}`;
+}
+
+function renderEventCatalogue() {
+  if (!eventData) return;
+  const query = $("#event-search").value.trim().toLowerCase();
+  const kind = $("#event-kind").value, filter = $("#event-filter").value;
+  const entries = eventData.catalogue.filter((entry) => entry.kind !== "reward" && (!kind || entry.kind === kind)
+    && (!filter || entry.status === filter)
+    && `${eventName(entry.name)} ${entry.detail} ${entry.key}`.toLowerCase().includes(query));
+  const pages = Math.max(1, Math.ceil(entries.length / 12));
+  eventPage = Math.min(eventPage, pages - 1);
+  $("#event-results").textContent = `${entries.length} matching events / ${eventData.catalogue.length} native templates`;
+  $("#event-catalogue").replaceChildren();
+  const types = {monster: "MONSTER EVENT", reward: "ITEM REWARD", happy_hour: "HAPPY HOUR"};
+  const statuses = {active: "IN WINDOW", upcoming: "SCHEDULED", expired: "EXPIRED", reference: "REFERENCE"};
+  for (const entry of entries.slice(eventPage * 12, (eventPage + 1) * 12)) {
+    const card = node("article", `card event-template ${entry.editable ? "" : "reference"} ${entry.key === eventSelection?.key ? "selected" : ""}`);
+    const heading = node("div", "toolbar");
+    heading.append(node("span", "eyebrow", types[entry.kind]), node("span", "badge", statuses[entry.status]));
+    const button = node("button", "secondary", entry.editable ? "Set activation period" : "View native rule");
+    button.type = "button";
+    button.onclick = () => selectEvent(entry);
+    card.append(heading, node("h3", "", eventName(entry.name)),
+      node("p", "", `${entry.detail} / ${entry.rules} rule(s)`), button);
+    $("#event-catalogue").append(card);
+  }
+  if (!entries.length) $("#event-catalogue").append(node("p", "event-empty", "No events match these filters."));
+  $("#event-page").textContent = `Page ${eventPage + 1} of ${pages}`;
+  $("#event-previous").disabled = eventPage === 0;
+  $("#event-next").disabled = eventPage >= pages - 1;
+}
+
+function renderEventCalendar() {
+  $("#event-clock").textContent = eventDateText(eventData.now);
+  $("#event-active-count").textContent = eventData.active.length;
+  $("#event-upcoming-count").textContent = eventData.upcoming.length;
+  $("#event-happy-count").textContent = eventData.happy_hours.length;
+  renderEventTimeline("#event-active", eventData.active, "No supported native events are in their configured window right now.");
+  renderEventTimeline("#event-upcoming", eventData.upcoming, "Nothing starts in the next 30 days. Choose an event below to plan one.");
+  $("#event-happy-hours").replaceChildren();
+  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const bonus = (value) => `+${amount(value * 100)}%`;
+  for (const entry of eventData.happy_hours) {
+    const row = node("tr");
+    const values = [`${days[entry.weekday]} / ${entry.starts_at.slice(0, 5)} - ${entry.ends_at.slice(0, 5)}`,
+      entry.nation, `${entry.min_level}-${entry.max_level}`, `${bonus(entry.xp)} (${amount(1 + entry.xp)}x base)`,
+      `${bonus(entry.drops)} / rare ${bonus(entry.rare_drops)}`, `${bonus(entry.spi)} / ${bonus(entry.war_points)}`];
+    row.append(...values.map((value) => node("td", "", value)));
+    $("#event-happy-hours").append(row);
+  }
+  if (!eventData.happy_hours.length) {
+    const cell = node("td", "", "No native weekly Happy Hour rules are configured.");
+    cell.colSpan = 6;
+    const row = node("tr");
+    row.append(cell);
+    $("#event-happy-hours").append(row);
+  }
+  renderEventCatalogue();
+  renderRewardCatalogue();
+}
+
+function rewardPilot() {
+  return state?.game.characters.find((entry) => entry.profile_id === $("#reward-pilot").value);
+}
+
+function rewardBlocker(entry) {
+  const pilot = rewardPilot();
+  if (!state?.api_features?.includes("level-rewards")) return "Restart the dashboard to load level-up reward grants.";
+  if (!pilot) return "Choose a saved game pilot.";
+  if (!entry.regrantable) return entry.regrant_reason;
+  if (pilot.level < entry.required_level) return `Requires level ${entry.required_level}.`;
+  const gear = {"A-Gear": 256, "B-Gear": 1, "I-Gear": 4096, "M-Gear": 16}[pilot.gear];
+  if (!(entry.gear & gear)) return "This reward is for a different gear class.";
+  const nation = {1: "Undecided", 2: "BCU", 4: "ANI"}[entry.scope];
+  if (entry.scope !== 255 && nation !== pilot.faction) return "This reward is for a different nation.";
+  return inventoryEditorBlocker(pilot.profile_id);
+}
+
+function renderRewardControls() {
+  if (!state) return;
+  const pilots = state.game.characters.filter((pilot) => pilot.profile_id);
+  const key = pilots.map((pilot) => `${pilot.profile_id}:${pilot.name}:${pilot.level}`).join("|");
+  if (key !== rewardPilotKey) {
+    const previous = $("#reward-pilot").value || state.selected_pilot;
+    $("#reward-pilot").replaceChildren(node("option", "", "Choose a saved game pilot"));
+    $("#reward-pilot").firstElementChild.value = "";
+    for (const pilot of pilots) {
+      const option = node("option", "", `${pilot.name} / Lv ${pilot.level} / ${pilot.gear}`);
+      option.value = pilot.profile_id;
+      $("#reward-pilot").append(option);
+    }
+    $("#reward-pilot").value = pilots.some((pilot) => pilot.profile_id === previous) ? previous : "";
+    rewardPilotKey = key;
+  }
+  if (!eventData?.level_rewards) {
+    $("#reward-status").textContent = eventData
+      ? "Restart the dashboard backend to load the separate rewards list." : "Load the native calendar to see rewards.";
+    return;
+  }
+  const pilot = rewardPilot();
+  const blocker = pilot ? inventoryEditorBlocker(pilot.profile_id) : "Choose a saved game pilot.";
+  $("#reward-status").textContent = `${eventData.level_rewards.length} level-up rules / ${eventData.item_rewards.length} daily and one-time rules. `
+    + (blocker || `Re-grants target ${pilot.name}. Claimed rewards will be duplicated deliberately.`);
+  for (const button of document.querySelectorAll("[data-regrant]")) {
+    const entry = eventData.level_rewards.find((reward) => reward.key === button.dataset.regrant);
+    const reason = !entry || eventLoading ? "Refresh the native rewards first." : rewardBlocker(entry);
+    button.disabled = Boolean(reason);
+    button.title = reason || `Re-grant to ${pilot.name}`;
+    button.nextElementSibling.textContent = reason;
+  }
+}
+
+function renderRewardCatalogue() {
+  $("#reward-list").replaceChildren();
+  if (!eventData?.level_rewards) { renderRewardControls(); return; }
+  const query = $("#reward-search").value.trim().toLowerCase();
+  const group = $("#reward-group").value;
+  const entries = eventData[group].filter((entry) =>
+    `${entry.name} ${entry.target_id} ${entry.required_level}`.toLowerCase().includes(query));
+  const pages = Math.max(1, Math.ceil(entries.length / 12));
+  rewardPage = Math.min(rewardPage, pages - 1);
+  const nations = {1: "Undecided", 2: "BCU", 4: "ANI", 255: "All nations"};
+  for (const entry of entries.slice(rewardPage * 12, (rewardPage + 1) * 12)) {
+    const row = node("tr");
+    const identity = node("td", "reward-name");
+    identity.append(node("strong", "", eventName(entry.name)), node("small", "hint", `Item ${entry.target_id}`));
+    const eligibility = node("td");
+    const gears = [["B", 1], ["M", 16], ["A", 256], ["I", 4096]].filter(([, mask]) => entry.gear & mask).map(([name]) => name);
+    eligibility.textContent = `${gears.join("/") || "No gear"} / ${nations[entry.scope] ?? entry.scope}`;
+    const controls = node("td", "reward-actions");
+    const button = node("button", "secondary", group === "level_rewards" ? "Re-grant" : "Set period");
+    button.type = "button";
+    if (group === "level_rewards") {
+      button.dataset.regrant = entry.key;
+      button.onclick = () => {
+        const pilot = rewardPilot();
+        if (rewardBlocker(entry)) return;
+        if (!confirm(`Give ${entry.quantity} x "${eventName(entry.name)}" to ${pilot.name}? This adds another copy even if already claimed. Level, XP and claim history will not change.`)) return;
+        perform(async () => {
+          const result = await request("/api/events/regrant", {profile_id: pilot.profile_id,
+            reward_id: Number(entry.key.split(":")[1]), revision: entry.revision});
+          inventoryKey = "";
+          notify(result.message);
+          await loadEvents();
+        });
+      };
+    } else {
+      button.disabled = !entry.editable;
+      button.title = entry.reason;
+      button.onclick = () => {
+        selectEvent(entry);
+        $("#event-form").scrollIntoView({behavior: "smooth", block: "start"});
+      };
+    }
+    controls.append(button, node("small", "hint", group === "level_rewards" ? "" : entry.reason));
+    row.append(node("td", "", group === "level_rewards" ? String(entry.required_level) : "Login"),
+      identity, node("td", "", String(entry.quantity)), eligibility, controls);
+    $("#reward-list").append(row);
+  }
+  if (!entries.length) {
+    const row = node("tr"), cell = node("td", "", "No rewards match this search.");
+    cell.colSpan = 5; row.append(cell); $("#reward-list").append(row);
+  }
+  $("#reward-page").textContent = `${entries.length} rewards / page ${rewardPage + 1} of ${pages}`;
+  $("#reward-previous").disabled = rewardPage === 0;
+  $("#reward-next").disabled = rewardPage >= pages - 1;
+  renderRewardControls();
+}
+
+async function loadEvents() {
+  if (eventLoading || !state) return;
+  clearTimeout(eventTimer);
+  eventTimer = undefined;
+  const world = state.worlds.find((entry) => entry.id === state.selected_world);
+  if (world?.kind !== "local" || !state.game.ready || !state.api_features?.includes("event-calendar")) {
+    clearEventCalendar();
+    $("#event-status").textContent = "Event schedules require the local world and an updated, prepared dashboard backend.";
+    renderEventControls();
+    return;
+  }
+  eventLoading = true;
+  renderEventControls();
+  $("#event-status").textContent = "Reading native schedules...";
+  try {
+    const data = await request("/api/events");
+    if (state.selected_world !== world.id) return;
+    eventData = data;
+    renderEventCalendar();
+    $("#event-status").textContent = `Host-local dates / calendar through ${eventDateText(data.through)}. Configured availability, not proof of live delivery. Servers must start with these settings; native eligibility still applies.`;
+  } catch (error) {
+    clearEventCalendar();
+    $("#event-status").textContent = `Calendar unavailable: ${error.message}`;
+  } finally {
+    eventLoading = false;
+    renderEventControls();
+    clearTimeout(eventTimer);
+    if (location.hash === "#events") eventTimer = setTimeout(loadEvents, 60000);
+  }
+}
+
+function clearEventCalendar() {
+  eventData = undefined;
+  eventSelection = undefined;
+  $("#event-clock").textContent = "Not loaded";
+  $("#event-selected-name").textContent = "Choose an event";
+  $("#event-selected-detail").textContent = "Select a catalogue card to review its rules and set an activation period.";
+  $("#event-current-period").hidden = true;
+  $("#event-results").textContent = "";
+  for (const id of ["event-active-count", "event-upcoming-count", "event-happy-count"]) $(`#${id}`).textContent = "--";
+  for (const id of ["event-active", "event-upcoming", "event-happy-hours", "event-catalogue", "reward-list"]) $(`#${id}`).replaceChildren();
+}
+
+$("#refresh-events").onclick = loadEvents;
+for (const selector of ["#event-search", "#event-kind", "#event-filter"]) {
+  $(selector).addEventListener("input", () => { eventPage = 0; renderEventCatalogue(); });
+}
+$("#event-previous").onclick = () => { eventPage--; renderEventCatalogue(); };
+$("#event-next").onclick = () => { eventPage++; renderEventCatalogue(); };
+for (const selector of ["#reward-search", "#reward-group"]) {
+  $(selector).addEventListener("input", () => { rewardPage = 0; renderRewardCatalogue(); });
+}
+$("#reward-pilot").onchange = renderRewardControls;
+$("#reward-previous").onclick = () => { rewardPage--; renderRewardCatalogue(); };
+$("#reward-next").onclick = () => { rewardPage++; renderRewardCatalogue(); };
+for (const button of document.querySelectorAll("[data-event-hours]")) {
+  button.onclick = () => setEventDuration(Number(button.dataset.eventHours));
+}
+$("#event-form").onsubmit = (event) => {
+  event.preventDefault();
+  if (!eventSelection || $("#save-event").disabled) return;
+  if ($("#event-end").value <= $("#event-start").value) {
+    $("#event-save-status").textContent = "The event must end after it starts.";
+    return;
+  }
+  if (!confirm(`Replace dates for "${eventName(eventSelection.name)}" (${eventSelection.rules} existing rules)? Start game servers afterwards to apply. Existing reward history will not be reset.`)) return;
+  perform(async () => {
+    const result = await request("/api/events/schedule", {key: eventSelection.key, revision: eventSelection.revision,
+      starts_at: $("#event-start").value, ends_at: $("#event-end").value});
+    notify(result.message);
+    await loadEvents();
+    if (eventData) {
+      eventSelection = calendarEntry(eventSelection.key);
+      if (eventSelection) renderEventPeriod(eventSelection);
+      renderEventControls();
+    }
+  });
+};
+
+function pilotArtwork(profileId, className = "", character = null) {
   const artwork = node("div", `pilot-art ${className}`);
   artwork.dataset.pilotArt = profileId || "";
+  if (character) artwork.dataset.characterId = String(character.id);
   artwork.setAttribute("aria-hidden", "true");
   return artwork;
 }
@@ -136,7 +483,9 @@ function renderPilotArtwork() {
   if (!state) return;
   for (const artwork of document.querySelectorAll("[data-pilot-art]")) {
     const profile = state.pilots.find((entry) => entry.id === artwork.dataset.pilotArt);
-    const saved = profile ? state.game.characters.find((entry) => entry.profile_id === profile.id) : undefined;
+    const saved = artwork.dataset.characterId
+      ? inventoryData?.characters.find((entry) => String(entry.id) === artwork.dataset.characterId)
+      : profile ? state.game.characters.find((entry) => entry.profile_id === profile.id) : undefined;
     const gear = saved?.gear ?? profile?.gear;
     const face = saved?.pilot_face ?? profile?.pilot_face ?? ((saved?.gender ?? profile?.gender) === "Female" ? 0 : 100);
     const gearImage = pilotPictures?.gears.find((entry) => entry.gear === gear);
@@ -222,8 +571,19 @@ function fillPilot(profile, saved) {
   $("#pilot-face").value = saved?.pilot_face ?? profile?.pilot_face ?? ($("#pilot-gender").value === "Male" ? 100 : 0);
   $("#pilot-wallet").hidden = !saved;
   $("#pilot-wallet").disabled = !saved;
-  for (const key of ["spi", "cash", "mileage"]) form.elements.namedItem(key).value = saved?.[key] ?? 0;
+  for (const key of ["spi", "cash", "mileage", "war_points", "racing_points"]) {
+    form.elements.namedItem(key).value = saved?.[key] ?? 0;
+  }
+  syncBalanceSliders();
   renderPilotPictures();
+}
+
+function syncBalanceSliders() {
+  for (const slider of document.querySelectorAll("[data-balance]")) {
+    const input = $("#pilot-form").elements.namedItem(slider.dataset.balance);
+    slider.value = input.value;
+    slider.setAttribute("aria-valuetext", amount(Number(input.value)));
+  }
 }
 
 function renderPilotPictures() {
@@ -348,6 +708,8 @@ function render(liveOnly = false) {
         : "Prepare the local runtime in Server & panel before launching.";
   }
   const servers = state.servers;
+  renderEventControls();
+  if (location.hash === "#events" && !eventData && !eventLoading && !eventTimer) loadEvents();
   const npc = servers.npc;
   const populationMaximum = state.npc_limits?.population ?? 2;
   $("#npc-update-status").hidden = populationMaximum >= 50;
@@ -371,7 +733,7 @@ function render(liveOnly = false) {
   const recovery = Boolean(state.portable_saves?.recovery_required);
   const away = state.multiplayer?.away;
   const interlocked = setupActive || recovery || away?.active;
-  const active = ["starting", "running", "stopping"].includes(servers.state) || clientActive;
+  const active = ["starting", "running", "stopping", "detected", "unknown"].includes(servers.state) || clientActive;
   renderInstallation();
   renderMultiplayer();
   const portable = state.api_features?.includes("portable-saves");
@@ -401,7 +763,11 @@ function render(liveOnly = false) {
     ? servers.message : "Local runtime setup has not been prepared. See the README before starting servers.");
   renderStartup(servers);
   $("#start-servers").disabled = active || interlocked || !servers.prepared || !state.game.ready || world.kind !== "local";
-  $("#stop-servers").disabled = clientActive || state.multiplayer?.hosting || !["starting", "running", "failed"].includes(servers.state);
+  const serverRecovery = state.api_features?.includes("server-recovery");
+  $("#stop-servers").textContent = serverRecovery ? "Stop all game servers" : "Stop local servers";
+  $("#stop-servers").disabled = clientActive || setupActive || (!serverRecovery && state.multiplayer?.hosting) || !["starting", "running", "failed", "detected", "unknown"].includes(servers.state);
+  $("#restart-servers").disabled = !serverRecovery || clientActive || interlocked
+    || !servers.prepared || world.kind !== "local" || ["starting", "stopping"].includes(servers.state);
   $("#launch-client").disabled = away?.active
     ? clientActive || away.stage !== "playing" || away.recovery_required
     : interlocked || clientActive || servers.state !== "running" || !character || !state.game.ready || world.kind !== "local";
@@ -411,6 +777,9 @@ function render(liveOnly = false) {
   $("#server-processes").replaceChildren();
   for (const process of servers.processes) {
     $("#server-processes").append(node("li", "", `${process.name}${process.port ? ` / TCP ${process.port}` : ""} / PID ${process.pid} / ${process.exit_code === null ? "alive" : `exit ${process.exit_code}`}`));
+  }
+  for (const process of servers.detected || []) {
+    $("#server-processes").append(node("li", "", `${process.name} / PID ${process.pid} / detected from this installation`));
   }
   for (const edit of document.querySelectorAll("[data-pilot-edit]")) {
     edit.disabled = interlocked || world.kind !== "local" || (edit.dataset.pilotEdit === "saved" && (clientActive || !state.game.ready));
@@ -549,8 +918,10 @@ async function pollServers() {
       pollTimer = setTimeout(pollServers, 1000);
       return;
     }
+    const stopped = state.servers.state !== "stopped" && updated.servers.state === "stopped";
     state = lightweight ? {...state, ...updated} : updated;
     render(true);
+    if (stopped) refreshChecks();
   } catch (error) {
     if (panelClosed) return;
     $("#telemetry-panel").textContent = "Unavailable";
@@ -561,12 +932,28 @@ async function pollServers() {
   }
 }
 
-$("#start-servers").onclick = () => perform(() => action("server.start", {}));
-$("#stop-servers").onclick = () => perform(() => action("server.stop", {}));
+async function controlServers(name) {
+  stateRevision++;
+  const previous = state.servers.state;
+  state = {...state, ...await request("/api/servers/action", {action: name, data: {}})};
+  render(true);
+  if (previous !== "stopped" && state.servers.state === "stopped") refreshChecks();
+}
+
+$("#start-servers").onclick = () => perform(() => state.api_features?.includes("server-recovery")
+  ? controlServers("server.start") : action("server.start", {}));
+$("#stop-servers").onclick = () => {
+  if (!confirm("Stop all game servers and end idle hosting? Exit the game first. SQL and unrelated processes will be left running.")) return;
+  perform(() => state.api_features?.includes("server-recovery") ? controlServers("server.stop_all") : action("server.stop", {}));
+};
+$("#restart-servers").onclick = () => {
+  if (!confirm("Stop all game servers from this installation, then restart using the saved world settings? Exit the game first.")) return;
+  perform(() => controlServers("server.restart"));
+};
 $("#launch-client").onclick = () => perform(() => action("client.launch", {}));
 
 function renderMultiplayer() {
-  const available = state.api_features?.includes("ip-multiplayer");
+  const available = state.api_features?.includes("hostname-multiplayer");
   const multiplayer = state.multiplayer;
   const away = multiplayer?.away;
   const clientActive = ["starting", "running"].includes(state.client.state)
@@ -578,30 +965,44 @@ function renderMultiplayer() {
     ? "Restart the dashboard backend to load paired multiplayer support."
     : away?.active
       ? `${away.stage.toUpperCase()} / last durable local checkpoint ${Math.floor(age)}s ago. ${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
-      : away?.notice || (multiplayer.hosting ? `${multiplayer.guests} paired session(s). Friends join using your ${multiplayer.internet ? "public IPv4 address (TCP 15105 forwarded)" : "LAN IP address"}.` : "Solo. Enter your host's IP and join with your local pilot.");
+      : away?.notice || (multiplayer?.hosting
+        ? multiplayer.local_only ? "Local hosting. No network ports opened."
+          : `${multiplayer.guests} connected guest(s).`
+        : "Solo play needs no open ports.");
   const selectedAddress = $("#host-address").value;
   renderSelect("#host-address", (state.network?.addresses || []).map(address => ({id: address, name: address})), selectedAddress || state.network?.addresses?.[0]);
   $("#host-join-address").value = multiplayer?.invitation?.address || "";
-  $("#internet-host").disabled = Boolean(multiplayer?.hosting);
-  if (multiplayer?.hosting) $("#internet-host").checked = multiplayer.internet === true;
+  const access = $("#host-access");
+  access.disabled = Boolean(multiplayer?.hosting || away?.active);
+  if (multiplayer?.hosting) access.value = multiplayer.local_only ? "local" : multiplayer.internet ? "internet" : "lan";
+  $("#host-network").hidden = access.value === "local";
+  $("#host-share").hidden = !multiplayer?.hosting || multiplayer.local_only;
+  $("#internet-host-help").hidden = access.value !== "internet";
+  $("#host-address").disabled = Boolean(multiplayer?.hosting || away?.active);
+  $("#approve-peer").disabled = Boolean(multiplayer?.hosting || away?.active);
   const locked = !available || state.installation?.status === "in_progress" || state.portable_saves?.recovery_required;
   $("#host-world").disabled = locked || away?.active || multiplayer?.hosting || state.servers.state !== "running" || !multiplayer?.native_checkpoint_supported;
   $("#stop-hosting").disabled = locked || !multiplayer?.hosting;
+  $("#host-world").hidden = Boolean(multiplayer?.hosting || away?.active);
+  $("#stop-hosting").hidden = !multiplayer?.hosting;
   $("#join-world").disabled = locked || away?.active || multiplayer?.hosting || clientActive || !["stopped", "running"].includes(state.servers.state) || !state.selected_pilot || !state.game.ready;
   $("#sync-away").disabled = locked || !away?.active || away.stage !== "playing";
   $("#resume-away").disabled = locked || !away?.recovery_required || clientActive;
   $("#leave-away").disabled = locked || !away?.active || clientActive;
   $("#recover-away").disabled = locked || !away?.active || clientActive;
+  $("#away-controls").hidden = !away?.active;
+  $("#resume-away").hidden = !away?.recovery_required;
 }
 
+$("#host-access").onchange = renderMultiplayer;
 $("#host-world").onclick = () => perform(() => action("multiplayer.host", {
   address: $("#host-address").value, approve_uac: $("#approve-peer").checked,
-  internet: $("#internet-host").checked,
+  internet: $("#host-access").value === "internet", local_only: $("#host-access").value === "local",
 }));
 $("#stop-hosting").onclick = () => perform(() => action("multiplayer.stop_host", {}));
 $("#join-world").onclick = () => perform(async () => {
   const address = $("#join-address").value.trim();
-  if (!address) throw new Error("Enter the host IP address.");
+  if (!address) throw new Error("Enter the host IP address or domain name.");
   if (state.servers.state !== "stopped") {
     await action("server.stop", {});
     const deadline = Date.now() + 120000;
@@ -714,6 +1115,9 @@ $("#cancel-import").onclick = () => perform(() => action("saves.cancel", {}));
 
 async function loadInventory() {
   const generation = ++inventoryRequest;
+  const context = `${state.selected_world}:${state.selected_pilot}`;
+  if (inventoryContext !== context) inventoryCharacterId = null;
+  inventoryContext = context;
   const character = state.game.characters.find((entry) => entry.profile_id === state.selected_pilot);
   inventoryKey = `${state.selected_world}:${state.selected_pilot}:${character?.id}:${state.game.ready}`;
   const message = $("#inventory-message");
@@ -722,6 +1126,10 @@ async function loadInventory() {
   $("#inventory-tooltip").hidden = true;
   inventoryData = null;
   inventorySelection = null;
+  catalogueSelection = null;
+  ++catalogueRequest;
+  $("#inventory-add-form").hidden = true;
+  for (const button of $("#item-catalogue-results").children) button.setAttribute("aria-pressed", "false");
   $("#inventory-edit-card").hidden = true;
   $("#inventory-items").replaceChildren();
   if (!state.game.ready) {
@@ -730,7 +1138,9 @@ async function loadInventory() {
   }
   message.textContent = "Reading your pilot's game inventory...";
   try {
-    const result = await request("/api/inventory");
+    if (!state.api_features?.includes("account-inventory")) throw new Error("Close and reopen the dashboard to load account gear slots.");
+    const query = inventoryCharacterId === null ? "" : `?character_id=${inventoryCharacterId}`;
+    const result = await request(`/api/inventory${query}`);
     if (generation !== inventoryRequest) return;
     if (!result.character) {
       message.textContent = "Choose an active pilot above, then create its game character under Pilots & profiles.";
@@ -738,18 +1148,47 @@ async function loadInventory() {
     }
     $("#inventory-title").textContent = `${result.character.name} / ${result.character.gear} / level ${result.character.level}`;
     inventoryData = result;
+    inventoryCharacterId = result.character.id;
+    renderInventorySlots();
     const typeFilter = $("#inventory-type");
     const selectedType = typeFilter.value;
     typeFilter.replaceChildren(new Option("All types", "all"));
-    const kinds = [...new Set(result.items.map((item) => item.kind))];
+    const kinds = [...new Set([...result.items, ...result.warehouse].map((item) => item.kind))];
     kinds.sort((a, b) => itemType(a).localeCompare(itemType(b)));
     for (const kind of kinds) typeFilter.add(new Option(itemType(kind), String(kind)));
     if (kinds.some((kind) => String(kind) === selectedType)) typeFilter.value = selectedType;
     renderInventoryItems();
+    renderInventoryEditorState();
     $("#inventory-empty").hidden = true;
     $("#inventory-content").hidden = false;
   } catch (error) {
     if (generation === inventoryRequest) message.textContent = `Inventory could not be read: ${error.message}`;
+  }
+}
+
+function renderInventorySlots() {
+  const {characters, character, max_characters: maximum} = inventoryData;
+  $("#inventory-slot-count").textContent = `${characters.length} / ${maximum} occupied`;
+  $("#inventory-slots").replaceChildren();
+  for (const entry of characters) {
+    const button = node("button", "inventory-character");
+    button.type = "button";
+    button.dataset.characterId = String(entry.id);
+    button.setAttribute("aria-pressed", String(entry.id === character.id));
+    button.append(node("span", "eyebrow", entry.gear), node("strong", "", entry.name),
+      node("span", "hint", `Level ${entry.level} / ${entry.faction}`));
+    if (entry.profile_id === state.selected_pilot) button.append(node("span", "hint", "Primary profile character"));
+    button.onclick = () => {
+      inventoryCharacterId = entry.id;
+      loadInventory();
+    };
+    $("#inventory-slots").append(button);
+  }
+  for (let index = characters.length; index < maximum; index++) {
+    const empty = node("div", "inventory-character inventory-character-empty");
+    empty.append(node("span", "eyebrow", "AVAILABLE SLOT"), node("strong", "", "No character"),
+      node("span", "hint", "Create another character in the native client."));
+    $("#inventory-slots").append(empty);
   }
 }
 
@@ -839,22 +1278,25 @@ function attachItemDetails(target, item) {
 
 function renderInventoryItems() {
   if (!inventoryData) return;
-  const {character, items} = inventoryData;
+  const {character, items: equipment} = inventoryData;
+  const warehouse = $("#inventory-storage").value === "warehouse";
+  const items = warehouse ? inventoryData.warehouse : equipment;
+  $("#inventory-storage-title").textContent = warehouse ? `${character.name}'s warehouse` : "Equipment & cargo";
   $("#inventory-tooltip").hidden = true;
   $("#inventory-pilot").replaceChildren(
-    pilotArtwork(state.selected_pilot),
+    pilotArtwork(state.selected_pilot, "", character),
     node("h2", "", character.name),
     node("p", "muted", `${character.gear} / ${character.faction}`),
     node("p", "", `Level ${character.level}`),
     pilotBalances(character),
-    node("p", "hint", `${items.filter((item) => item.wear).length} equipped / ${items.filter((item) => !item.wear).length} cargo stacks`),
+    node("p", "hint", `${equipment.filter((item) => item.wear).length} equipped / ${equipment.filter((item) => !item.wear).length} cargo stacks / ${inventoryData.warehouse.length} warehouse stacks`),
   );
   renderPilotArtwork();
   $("#inventory-equipped").replaceChildren();
   for (const [slot, label] of equipmentSlots.entries()) {
     const container = node("div", "equipment-slot");
     container.append(node("h3", "hint", label));
-    const equipped = items.filter((item) => item.wear && item.slot === slot);
+    const equipped = equipment.filter((item) => item.wear && item.slot === slot);
     if (equipped.length) for (const item of equipped) container.append(itemTile(item));
     else container.append(node("div", "empty-slot", "Empty"));
     $("#inventory-equipped").append(container);
@@ -895,7 +1337,8 @@ function renderInventoryItems() {
       $("#inventory-gallery").append(galleryEntry);
     }
     if (!filtered.length) {
-      const message = items.length ? "No items match your filters." : "This character has no equipment or cargo.";
+      const message = items.length ? "No items match your filters."
+        : warehouse ? "This character's warehouse compartment is empty." : "This character has no equipment or cargo.";
       const cell = node("td", "hint", message);
       cell.colSpan = 4;
       const row = node("tr");
@@ -910,17 +1353,35 @@ function renderInventoryItems() {
   }
 }
 
+function inventoryEditorBlocker(profileId = state?.selected_pilot) {
+  if (!state?.api_features?.includes("inventory-editor")) return "Close and reopen the dashboard to load inventory editing.";
+  if (state.installation?.status === "in_progress") return "Wait for setup to finish before editing inventory.";
+  if (state.portable_saves?.recovery_required || state.multiplayer?.away?.active) return "Finish save recovery or return to solo before editing inventory.";
+  if (["running", "starting"].includes(state.client.state) || (state.client.pid && state.client.exit_code === null)) return "Exit the game before editing inventory.";
+  if (state.servers.state !== "stopped" || state.multiplayer?.hosting) return "Use Stop all game servers in Server & panel before adding cargo.";
+  if (!state.game.ready) return `Database unavailable: ${state.game.error || "refresh installation checks."}`;
+  if (!state.game.characters.some(character => character.profile_id === profileId)) return "Select a pilot with a real game character.";
+  return "";
+}
+
 function inventoryEditorAvailable() {
-  return state?.api_features?.includes("inventory-editor") && state.game.ready
-    && state.servers.state === "stopped" && !["running", "starting"].includes(state.client.state);
+  return !inventoryEditorBlocker() && !inventoryViewBlocker();
+}
+
+function inventoryViewBlocker() {
+  if (!inventoryData?.character || inventoryContext !== `${state.selected_world}:${state.selected_pilot}`) {
+    return "Refresh inventory and select an account character before editing.";
+  }
+  if ($("#inventory-storage").value === "warehouse") return "Warehouse inspection is read-only. Switch to character equipment & cargo to edit cargo.";
+  return "";
 }
 
 function renderInventoryEditorState() {
   const available = Boolean(inventoryEditorAvailable());
-  $("#inventory-editor-status").textContent = !state?.api_features?.includes("inventory-editor")
-    ? "Inventory editing requires the updated backend. Close and reopen the dashboard, then refresh this page."
-    : available ? "Offline editor ready. Edits are saved to SQL and portable checkpoints."
-      : "Read-only while playing: exit the game and stop all local servers to edit inventory.";
+  const message = available ? `Offline editor ready for ${inventoryData.character.name}. Before/after portable checkpoints protect the entire account roster.`
+    : inventoryEditorBlocker() || inventoryViewBlocker();
+  $("#inventory-editor-status").textContent = message;
+  $("#inventory-add-status").textContent = available ? "" : message;
   $("#inventory-add-fields").disabled = !available;
   $("#inventory-edit-fields").disabled = !available;
   for (const button of document.querySelectorAll(".inventory-edit-button")) {
@@ -941,9 +1402,9 @@ function selectInventoryItem(item) {
 }
 
 async function editInventory(data) {
-  if (!inventoryData?.character) throw new Error("Refresh inventory and select a real pilot.");
-  const profile = inventoryData.character.profile_id;
-  await action("inventory.edit", {profile_id: profile, ...data});
+  const blocker = inventoryEditorBlocker() || inventoryViewBlocker();
+  if (blocker) throw new Error(blocker);
+  await action("inventory.edit", {profile_id: state.selected_pilot, character_id: inventoryData.character.id, ...data});
   await loadInventory();
   notify("Inventory updated and portable checkpoint saved.");
 }
@@ -1023,6 +1484,12 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("scroll", () => { $("#inventory-tooltip").hidden = true; }, true);
 $("#refresh-inventory").onclick = loadInventory;
+$("#inventory-storage").onchange = () => {
+  inventorySelection = null;
+  $("#inventory-edit-card").hidden = true;
+  renderInventoryItems();
+  renderInventoryEditorState();
+};
 
 $("#display-resolution").onchange = () => { displayDirty = true; };
 $("#display-mode").onchange = () => { displayDirty = true; renderDisplay(); };
@@ -1042,6 +1509,12 @@ $("#display-form").onsubmit = (event) => {
   });
 };
 
+$("#pilot-wallet").addEventListener("input", (event) => {
+  if (event.target.dataset.balance) {
+    $("#pilot-form").elements.namedItem(event.target.dataset.balance).value = event.target.value;
+  }
+  syncBalanceSliders();
+});
 $("#pilot-form").onsubmit = (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1052,7 +1525,7 @@ $("#pilot-form").onsubmit = (event) => {
   if (pilotPictures && !pilotPictures.portraits.some((portrait) => portrait.face === payload.pilot_face)) delete payload.pilot_face;
   if (!$("#pilot-wallet").disabled) {
     payload.balances = {};
-    for (const key of ["spi", "cash", "mileage"]) {
+    for (const key of ["spi", "cash", "mileage", "war_points", "racing_points"]) {
       payload.balances[key] = Number(payload[key]);
       delete payload[key];
     }
@@ -1178,11 +1651,22 @@ $("#world-select").onchange = (event) => {
   worldDirty = false;
   perform(() => action("select", { selected_world: value }));
 };
-$("#refresh").onclick = () => perform(async () => {
-  state = await request("/api/state");
-  render();
-  notify("Package checks refreshed. Restart the panel after installing SQL Server to redetect services.");
-});
+async function refreshChecks() {
+  const revision = stateRevision;
+  $("#refresh").disabled = true;
+  try {
+    const updated = await request("/api/state");
+    if (revision !== stateRevision) return;
+    state = {...updated, servers: state.servers, client: state.client, multiplayer: state.multiplayer};
+    render();
+  } catch (error) {
+    $("#error").textContent = `Installation checks failed: ${error.message}`;
+    $("#error").hidden = false;
+  } finally {
+    $("#refresh").disabled = false;
+  }
+}
+$("#refresh").onclick = refreshChecks;
 $("#shutdown").onclick = () => {
   if (!confirm("Stop the local control panel? Its managed local game servers will be shut down first.")) return;
   perform(async () => {
@@ -1196,11 +1680,16 @@ $("#shutdown").onclick = () => {
 window.addEventListener("hashchange", route);
 route();
 perform(async () => {
-  state = await request("/api/state");
+  state = await request("/api/state?checks=defer");
   render();
-  if (state.game.ready) {
-    if (state.api_features?.includes("pilot-options")) await loadPilotPictures();
-    if (state.api_features?.includes("mission-credits")) await loadMissionCredits();
-    if (state.api_features?.includes("destruction-auction")) await loadDestructionAuction();
-  }
+}).then(async () => {
+  if (!state) return;
+  await refreshChecks();
+  await perform(async () => {
+    if (state.game.ready) {
+      if (state.api_features?.includes("pilot-options")) await loadPilotPictures();
+      if (state.api_features?.includes("mission-credits")) await loadMissionCredits();
+      if (state.api_features?.includes("destruction-auction")) await loadDestructionAuction();
+    }
+  });
 });

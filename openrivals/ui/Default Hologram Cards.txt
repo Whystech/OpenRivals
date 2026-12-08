@@ -1,0 +1,23 @@
+Card	Item ID
+Taimai	7027810
+Condor	7027830
+Schill Interceptor	7027880
+Egma	7027890
+Rascal	7027980
+Fate	7028050
+Heinous	7028060
+Erion	7028070
+Metanium	7028080
+Hornian Hunter	7028090
+Hornian Knight	7028110
+Sedius	7028120
+Laneige	7028130
+Trimus	7028140
+Hovernmus	7028150
+Blood Ammon	7028160
+Driver	7028180
+Black Bonebat	7028200
+Titanmoth	7028210
+Overwatcher	7028220
+Nating	7028240
+Sporty	7028300

@@ -118,6 +118,40 @@ class MultiplayerTests(unittest.TestCase):
             runtime.join_address(self.profile["id"], "127.0.0.1")
         discover.assert_not_called()
 
+    def test_domain_join_uses_normalized_name_for_tls_and_saved_identity(self):
+        runtime = self.ip_runtime()
+        port = self.server.server_address[1]
+        runtime.join_address(self.profile["id"], f"LOCALHOST:{port}")
+        path = runtime.directory / "known-hosts.json"
+        self.assertEqual(json.loads(path.read_text()), {f"localhost:{port}": self.server.fingerprint})
+        self.assertEqual(self.away.read()["host"]["address"], "localhost")
+        runtime.leave()
+        atomic_json_write(path, {f"localhost:{port}": "0" * 64})
+        self.operations.clear()
+        with self.assertRaisesRegex(ValidationError, "certificate changed"):
+            runtime.join_address(self.profile["id"], f"localhost:{port}")
+        self.assertEqual(self.operations, [])
+
+    def test_local_hosting_binds_only_loopback_without_firewall_or_network_detection(self):
+        runtime = self.ip_runtime()
+        runtime.servers.snapshot.return_value = {"state": "running"}
+        with patch("openrivals.cooperative_runtime.supported", return_value=True), \
+                patch("openrivals.cooperative_runtime.prepare_peer_firewall") as firewall, \
+                patch("openrivals.cooperative_runtime.ipv4_addresses") as addresses, \
+                patch("openrivals.cooperative_runtime.PeerServer") as peer, \
+                patch("openrivals.cooperative_runtime.threading.Thread"):
+            runtime.host("", local_only=True)
+            self.assertEqual(peer.call_args.args[0], ("127.0.0.1", 15105))
+            firewall.assert_not_called()
+            addresses.assert_not_called()
+            self.assertTrue(runtime.status()["local_only"])
+            runtime.stop_host()
+            self.assertFalse(runtime.status()["hosting"])
+            self.assertFalse(runtime.status()["local_only"])
+            with self.assertRaises(ValidationError):
+                runtime.host("", internet=True, local_only=True)
+            self.assertEqual(peer.call_count, 1)
+
     def test_invalid_discovery_never_creates_trust_or_uploads_a_pilot(self):
         runtime = self.ip_runtime()
         endpoint = f"127.0.0.1:{self.server.server_address[1]}"
@@ -290,9 +324,13 @@ class PlayerTransportTests(unittest.TestCase):
     def test_peer_addresses_validate_before_network_access(self):
         self.assertEqual(peer_endpoint(" 203.0.113.10 "), ("203.0.113.10", 15105))
         self.assertEqual(peer_endpoint("192.168.1.10:16000"), ("192.168.1.10", 16000))
+        self.assertEqual(peer_endpoint(" OpenRivals.COM "), ("openrivals.com", 15105))
+        self.assertEqual(peer_endpoint("my-host.lan"), ("my-host.lan", 15105))
         for value in ("", None, "http://192.168.1.10", "0.0.0.0", "224.1.1.1",
                       "255.255.255.255", "192.168.1.10:0", "192.168.1.10:65536",
-                      "192.168.1.10:", "192.168.1.10:abc"):
+                      "192.168.1.10:", "192.168.1.10:abc", "999.1.1.1", "127.1",
+                      "https://openrivals.com", "host/name", "host name", "-host.test",
+                      "a" * 64 + ".com", "openrivals..com", "host\nname", "::1"):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 peer_endpoint(value)
 

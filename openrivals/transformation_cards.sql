@@ -49,28 +49,14 @@ BEGIN TRY
     IF EXISTS (SELECT 1 FROM #NewMonsterCards n JOIN dbo.ti_ItemInfo i ON i.ItemNum=n.ItemNum)
         THROW 50144, 'A reserved monster-card item ID is already used by another item.', 1;
 
-    WHILE EXISTS (SELECT 1 FROM #NewMonsterCards
-        WHERE PATINDEX('%\[A-Za-z]%',MonsterName COLLATE Latin1_General_BIN)>0)
-        UPDATE #NewMonsterCards SET MonsterName=STUFF(MonsterName,
-            PATINDEX('%\[A-Za-z]%',MonsterName COLLATE Latin1_General_BIN),2,'')
-        WHERE PATINDEX('%\[A-Za-z]%',MonsterName COLLATE Latin1_General_BIN)>0;
-
     DECLARE @columns nvarchar(max)=N'',@values nvarchar(max)=N'',@sql nvarchar(max);
     SELECT @columns=@columns+N','+QUOTENAME(name),
         @values=@values+N','+CASE name
             WHEN 'ItemNum' THEN N'n.ItemNum'
-            WHEN 'ItemName' THEN
-                N'''[Hologram Card] ''+LEFT(CASE WHEN LEN(LTRIM(RTRIM(n.MonsterName)))=0
-                    THEN ''NPC'' ELSE LTRIM(RTRIM(n.MonsterName)) END,
-                    22-LEN(CONVERT(varchar(10),n.MonsterID)))
-                    +'' ''+CONVERT(varchar(10),n.MonsterID)'
             WHEN 'AbilityMin' THEN N'n.AbilityMin'
             WHEN 'ParameterValue1' THEN N'n.MonsterID'
             WHEN 'Price' THEN N'0'
             WHEN 'CashPrice' THEN N'0'
-            WHEN 'Description' THEN
-                N'''Changes gear appearance (B/M/I) for 30 minutes. NPC ''
-                    +CONVERT(varchar(10),n.MonsterID)+''. Model not visually verified.'''
             ELSE N't.'+QUOTENAME(name) END
     FROM sys.columns
     WHERE object_id=OBJECT_ID(N'dbo.ti_ItemInfo') AND is_computed=0 AND is_identity=0
@@ -81,6 +67,29 @@ BEGIN TRY
     EXEC sys.sp_executesql @sql;
     DECLARE @added_cards int=(SELECT COUNT(*) FROM #NewMonsterCards),@added_rewards int;
     INSERT #MonsterCards SELECT ItemNum,MonsterID,AbilityMin FROM #NewMonsterCards;
+
+    SELECT i.ItemNum,m.UniqueNumber AS MonsterID,
+        CAST(COALESCE(m.MonsterName,'') AS varchar(100)) AS MonsterName
+    INTO #GeneratedCardNames
+    FROM dbo.ti_ItemInfo i
+    JOIN atum2_db_1.dbo.ti_Monster m ON i.ItemNum=10000000+m.UniqueNumber
+        AND i.ParameterValue1=m.UniqueNumber
+    WHERE i.Kind=20 AND i.DestParameter1=231;
+    WHILE EXISTS (SELECT 1 FROM #GeneratedCardNames
+        WHERE PATINDEX('%\[A-Za-z]%',MonsterName COLLATE Latin1_General_BIN)>0)
+        UPDATE #GeneratedCardNames SET MonsterName=STUFF(MonsterName,
+            PATINDEX('%\[A-Za-z]%',MonsterName COLLATE Latin1_General_BIN),2,'')
+        WHERE PATINDEX('%\[A-Za-z]%',MonsterName COLLATE Latin1_General_BIN)>0;
+
+    UPDATE i SET ReqUnitKind=65535,
+        ItemName='[Hologram Card - Extra] '+RTRIM(LEFT(
+            CASE WHEN LEN(LTRIM(RTRIM(n.MonsterName)))=0 THEN 'Unnamed NPC'
+                ELSE LTRIM(RTRIM(n.MonsterName)) END,15)),
+        Description='Hologram: '+CASE WHEN LEN(LTRIM(RTRIM(n.MonsterName)))=0
+                THEN 'Unnamed creature (source definition has no name)' ELSE LTRIM(RTRIM(n.MonsterName)) END
+            +'. Changes gear appearance (A/B/M/I) for 30 minutes. Model '
+            +CONVERT(varchar(10),n.MonsterID)+'. Model not visually verified.'
+    FROM dbo.ti_ItemInfo i JOIN #GeneratedCardNames n ON n.ItemNum=i.ItemNum;
 
     ;WITH CanonicalCards AS (
         SELECT c.ItemNum,c.MonsterID,
@@ -111,6 +120,7 @@ BEGIN TRY
         )
     ) THROW 50145, 'Hologram capsule does not cover every monster. No changes were saved.', 1;
     DROP TABLE #NewMonsterCards;
+    DROP TABLE #GeneratedCardNames;
     DROP TABLE #MonsterCards;
     COMMIT;
     SELECT @added_cards AS added_cards,@added_rewards AS added_rewards;

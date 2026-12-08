@@ -14,29 +14,30 @@ from .save_checkpoints import CheckpointStore, _validate
 from .storage import Store, ValidationError, atomic_json_write, extended_path
 
 
-ITEMS = """SELECT UniqueNumber FROM dbo.td_Store
-    WHERE AccountUniqueNumber=@account AND Possess=@character AND ItemStorage IN (0,1)"""
+CHARACTERS = "SELECT UniqueNumber FROM dbo.td_Character WHERE AccountUniqueNumber=@account"
+ITEMS = f"""SELECT UniqueNumber FROM dbo.td_Store
+    WHERE AccountUniqueNumber=@account AND Possess IN ({CHARACTERS}) AND ItemStorage IN (0,1)"""
 SPECS = {
-    "td_Character": ("atum2_db_1", "UniqueNumber=@character", None),
-    "td_Store": ("atum2_db_1", "AccountUniqueNumber=@account AND Possess=@character AND ItemStorage IN (0,1)", None),
-    "td_StoreSkill": ("atum2_db_1", "AccountUniqueNumber=@account AND Possess=@character", None),
+    "td_Character": ("atum2_db_1", "AccountUniqueNumber=@account", None),
+    "td_Store": ("atum2_db_1", f"AccountUniqueNumber=@account AND Possess IN ({CHARACTERS}) AND ItemStorage IN (0,1)", None),
+    "td_StoreSkill": ("atum2_db_1", f"AccountUniqueNumber=@account AND Possess IN ({CHARACTERS})", None),
     "td_StoreExtension": ("atum2_db_1", f"UniqueNumber IN ({ITEMS})", None),
     "td_pet": ("atum2_db_1", f"ItemUID IN ({ITEMS})", None),
     "td_FixedTerm": ("atum2_db_1", f"ItemUID IN ({ITEMS})", None),
     "td_ShapeStatLevel": ("atum2_db_1", f"ItemUID IN ({ITEMS})", None),
     "td_Enchant": ("atum2_db_1", f"TargetItemUniqueNumber IN ({ITEMS})", None),
     "td_Enchant_Lucky_Store": ("atum2_db_1", f"TargetItemUniqueNumber IN ({ITEMS})", None),
-    "td_CharacterQuest": ("atum2_db_1", "CharacterUniqueNumber=@character", None),
-    "td_CharacterQuestMonsterCount": ("atum2_db_1", "CharacterUniqueNumber=@character", None),
-    "td_Collection": ("atum2_db_1", "AccountUID=@account AND CharacterUID=@character", None),
-    "td_QuickSlot": ("atum2_db_1", "AccountUID=@account AND CharacterUID=@character", None),
-    "td_TutorialComplete": ("atum2_db_1", "CharacterUID=@character", None),
-    "td_SelfIntroduction": ("atum2_db_1", "CharacterUID=@character", None),
+    "td_CharacterQuest": ("atum2_db_1", f"CharacterUniqueNumber IN ({CHARACTERS})", None),
+    "td_CharacterQuestMonsterCount": ("atum2_db_1", f"CharacterUniqueNumber IN ({CHARACTERS})", None),
+    "td_Collection": ("atum2_db_1", f"AccountUID=@account AND CharacterUID IN ({CHARACTERS})", None),
+    "td_QuickSlot": ("atum2_db_1", f"AccountUID=@account AND CharacterUID IN ({CHARACTERS})", None),
+    "td_TutorialComplete": ("atum2_db_1", f"CharacterUID IN ({CHARACTERS})", None),
+    "td_SelfIntroduction": ("atum2_db_1", f"CharacterUID IN ({CHARACTERS})", None),
     "td_NumberOfChangeInflCount": ("atum2_db_1", "AccountUniqueNumber=@account", None),
-    "td_user_list_warpable_to_map": ("atum2_db_1", "CharacterUID=@character", None),
+    "td_user_list_warpable_to_map": ("atum2_db_1", f"CharacterUID IN ({CHARACTERS})", None),
     "td_AdditionalExperience": ("atum2_db_account", "AccountUniqueNumber=@account", None),
     "OpenRivalsMissionCreditWallet": ("atum2_db_1", "AccountUniqueNumber=@account", None),
-    "OpenRivalsMissionCreditAward": ("atum2_db_1", "CharacterUniqueNumber=@character", None),
+    "OpenRivalsMissionCreditAward": ("atum2_db_1", f"CharacterUniqueNumber IN ({CHARACTERS})", None),
     "td_Account": ("atum2_db_account", "AccountUniqueNumber=@account",
                    ("CashPoint", "WebPoint", "WarPoint", "CumulativeWarPoint")),
 }
@@ -49,13 +50,15 @@ INTEGER_TYPES = {
     "bigint": (-(2**63), 2**63 - 1), "int": (-(2**31), 2**31 - 1),
     "smallint": (-32768, 32767), "tinyint": (0, 255), "bit": (0, 1),
 }
-OWNER_GUARDS = """
+OWNER_GUARDS = f"""
 IF @account IS NULL OR @character IS NULL
     THROW 50100, 'The linked game pilot is missing.', 1;
-IF (SELECT COUNT(*) FROM dbo.td_Character WHERE AccountUniqueNumber=@account)<>1
-    THROW 50101, 'Portable saves require one character per dedicated pilot account.', 1;
+IF (SELECT COUNT(*) FROM dbo.td_Character WHERE AccountUniqueNumber=@account) NOT BETWEEN 1 AND 3
+    OR NOT EXISTS(SELECT 1 FROM dbo.td_Character WHERE AccountUniqueNumber=@account AND UniqueNumber=@character)
+    OR EXISTS(SELECT 1 FROM dbo.td_Character WHERE AccountUniqueNumber=@account AND (Race & 16384)<>0)
+    THROW 50101, 'Portable saves require a valid account roster of one to three game characters.', 1;
 IF EXISTS(SELECT 1 FROM dbo.td_Store WHERE AccountUniqueNumber=@account
-          AND (Possess<>@character OR ItemStorage NOT IN (0,1)))
+          AND (Possess NOT IN ({CHARACTERS}) OR ItemStorage NOT IN (0,1)))
     THROW 50102, 'Resolve shared or escrowed equipment before transferring this pilot.', 1;
 IF EXISTS(SELECT 1 FROM dbo.td_Market WHERE AccountUniqueNumber=@account)
     OR EXISTS(SELECT 1 FROM dbo.td_Auction WHERE AccountUID=@account)
@@ -107,7 +110,7 @@ def schema_columns(schema):
 def validate_payload(payload, schema):
     if not isinstance(payload, dict) or set(payload) != {
         "format", "profile", "owner", "schema_digest", "utc_offset_minutes", "captured_at", "tables", "mileage"
-    } or type(payload["format"]) is not int or payload["format"] != 1:
+    } or type(payload["format"]) is not int or payload["format"] not in (1, 2):
         raise ValidationError("Unsupported native portable-save format.")
     if payload["schema_digest"] != schema_digest(schema):
         raise ValidationError("Save schema/collation mismatch. Use a compatible OpenRivals build.")
@@ -165,11 +168,22 @@ def validate_payload(payload, schema):
                         valid = False
                 if not valid:
                     raise ValidationError(f"Invalid native field: {table}.{column['name']}.")
-    if total > 50000 or len(tables["td_Character"]) != 1 or len(tables["td_Account"]) != 1:
+    roster = tables["td_Character"]
+    maximum = 1 if payload["format"] == 1 else 3
+    if total > 50000 or not 1 <= len(roster) <= maximum or len(tables["td_Account"]) != 1:
         raise ValidationError("Invalid portable pilot row counts.")
-    character = tables["td_Character"][0]
-    if character["UniqueNumber"] != owner["character"] or character["AccountUniqueNumber"] != owner["account"]:
+    character_ids = {row["UniqueNumber"] for row in roster}
+    if (len(character_ids) != len(roster) or any(type(uid) is not int or not 0 < uid <= 2**31 - 1 for uid in character_ids)
+            or owner["character"] not in character_ids
+            or any(row["AccountUniqueNumber"] != owner["account"] for row in roster)):
         raise ValidationError("Native character ownership does not match the checkpoint.")
+    if any(row.get("Race", 0) & 16384 for row in roster):
+        raise ValidationError("Operation characters cannot be transferred in a player roster.")
+    names = [row["CharacterName"] for row in roster]
+    if (any(not isinstance(name, str) or not 1 <= len(name) <= 19 for name in names)
+            or len({name.casefold() for name in names}) != len(names)):
+        raise ValidationError("The portable roster has invalid or duplicate character names.")
+    character = next(row for row in roster if row["UniqueNumber"] == owner["character"])
     if character["CharacterName"] != profile["name"]:
         raise ValidationError("The native character and portable profile names do not match.")
     item_ids = [item["UniqueNumber"] for item in tables["td_Store"]]
@@ -177,11 +191,13 @@ def validate_payload(payload, schema):
         raise ValidationError("Duplicate or invalid native item identities.")
     for table, rows in tables.items():
         for row in rows:
-            for key, expected in (("AccountUniqueNumber", owner["account"]), ("AccountUID", owner["account"]),
-                                  ("CharacterUniqueNumber", owner["character"]), ("CharacterUID", owner["character"])):
+            for key, expected in (("AccountUniqueNumber", owner["account"]), ("AccountUID", owner["account"])):
                 if key in row and row[key] != expected:
                     raise ValidationError(f"Foreign personal data in {table}.")
-            if table in ("td_Store", "td_StoreSkill") and row["Possess"] != owner["character"]:
+            for key in ("CharacterUniqueNumber", "CharacterUID"):
+                if key in row and row[key] not in character_ids:
+                    raise ValidationError(f"Foreign personal data in {table}.")
+            if table in ("td_Store", "td_StoreSkill") and row["Possess"] not in character_ids:
                 raise ValidationError("Shared inventory cannot be silently transferred.")
             if table == "td_Store" and (row["ItemStorage"] not in (0, 1) or row["CurrentCount"] < 0):
                 raise ValidationError("Resolve escrowed/shared equipment before transferring this pilot.")
@@ -233,6 +249,16 @@ def fingerprint(payload):
     return schema_digest(content)
 
 
+def guest_character_names(payload, shadow_id):
+    roster = sorted(payload["tables"]["td_Character"], key=lambda row: row["UniqueNumber"])
+    if len(roster) == 1:
+        return {roster[0]["UniqueNumber"]: payload["profile"]["name"][:10] + "_" + shadow_id[:8]}
+    return {
+        row["UniqueNumber"]: row["CharacterName"][:9] + "_" + shadow_id[:7] + str(index)
+        for index, row in enumerate(roster)
+    }
+
+
 class PortableSaves:
     """Offline committed-SQL transfers; never a substitute for an online native flush."""
 
@@ -272,20 +298,35 @@ class PortableSaves:
             return checkpoint
 
     def live_payload(self, profile):
-        from .native_save import flush_character
+        from .native_save import NativeSaveError, flush_character
 
         with self.lock:
             self.require_idle()
             owners = self.database.query("atum2_db_1", """
-                SELECT AccountUniqueNumber AS account,CharacterUniqueNumber AS character
-                FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile;
+                SELECT p.AccountUniqueNumber AS account,p.CharacterUniqueNumber AS character,
+                    c.UniqueNumber AS live_character
+                FROM dbo.OpenRivalsPilot p JOIN dbo.td_Character c
+                    ON c.AccountUniqueNumber=p.AccountUniqueNumber
+                WHERE p.ProfileID=@profile ORDER BY c.UniqueNumber;
                 """, [{"name": "@profile", "type": "VarChar", "size": 32, "value": profile["id"]}])[0]
-            if len(owners) != 1:
+            if not owners or len({(row["account"], row["character"]) for row in owners}) != 1:
                 raise ValidationError("The live pilot identity is missing.")
-            owner = owners[0]
-            flush_character(owner["character"], account_id=owner["account"])
+            owner = {key: owners[0][key] for key in ("account", "character")}
+            offline = None
+            for row in owners:
+                try:
+                    flush_character(row["live_character"], account_id=owner["account"])
+                    break
+                except NativeSaveError as error:
+                    if error.status != "offline":
+                        raise
+                    offline = error
+            else:
+                raise offline
             payload = self._snapshot(profile)
-            if payload["owner"] != owner:
+            if (payload["owner"] != owner or
+                    {row["UniqueNumber"] for row in payload["tables"]["td_Character"]} !=
+                    {row["live_character"] for row in owners}):
                 raise ValidationError("The pilot identity changed during checkpoint capture.")
             return payload
 
@@ -299,8 +340,10 @@ class PortableSaves:
             validate_payload(payload, schema)
             profile = payload["profile"]
             profile["id"] = shadow_id
-            profile["name"] = profile["name"][:10] + "_" + shadow_id[:8]
-            payload["tables"]["td_Character"][0]["CharacterName"] = profile["name"]
+            names = guest_character_names(payload, shadow_id)
+            profile["name"] = names[payload["owner"]["character"]]
+            for row in payload["tables"]["td_Character"]:
+                row["CharacterName"] = names[row["UniqueNumber"]]
             columns = validate_payload(payload, schema)
             history = CheckpointStore(self.directory / "guests")
             local = history.head(shadow_id)
@@ -333,12 +376,14 @@ class PortableSaves:
         if len(owners) != 1 or len(mileage) != 1 or len(data) != len(SPECS):
             raise DatabaseError("The native export did not return a complete pilot snapshot.")
         tables = dict(zip(SPECS, data))
-        character = tables["td_Character"][0] if tables["td_Character"] else {}
+        character = next((row for row in tables["td_Character"]
+                          if row["UniqueNumber"] == owners[0]["character"]), {})
         profile["name"] = character.get("CharacterName", profile["name"])
         profile["gender"] = "Female" if character.get("Gender") == 0 else "Male"
         profile["pilot_face"] = character.get("PilotFace", profile["pilot_face"])
         payload = {
-            "format": 1, "profile": profile, "owner": owners[0], "schema_digest": schema_digest(schema),
+            "format": 2 if len(tables["td_Character"]) > 1 else 1,
+            "profile": profile, "owner": owners[0], "schema_digest": schema_digest(schema),
             "utc_offset_minutes": utc_offset(), "captured_at": time.time(),
             "tables": tables, "mileage": mileage[0]["mileage"],
         }
@@ -435,7 +480,15 @@ class PortableSaves:
             "DECLARE @account_uid int=@portable_account,@character_uid int=@portable_character;",
             OWNER_GUARDS.replace("@account", "@account_uid").replace("@character", "@character_uid"),
             "DECLARE @items TABLE(old_uid bigint NOT NULL PRIMARY KEY,new_uid bigint NOT NULL);",
+            "DECLARE @characters TABLE(old_uid int NOT NULL PRIMARY KEY,new_uid int NOT NULL UNIQUE);"
+            " INSERT @characters VALUES(@source_character,@portable_character);",
         ]
+        character_source = row_source("td_Character", columns)
+        statements.append(
+            f"INSERT @characters SELECT src.UniqueNumber,c.UniqueNumber FROM {character_source} src"
+            " JOIN dbo.td_Character c ON c.AccountUniqueNumber=@portable_account AND c.CharacterName=src.CharacterName"
+            " WHERE src.UniqueNumber<>@source_character AND c.UniqueNumber<>@portable_character;"
+        )
         for table in reversed(SPECS):
             if table in ("td_Character", "td_Account"):
                 continue
@@ -451,7 +504,7 @@ class PortableSaves:
                 if name in ("AccountUniqueNumber", "AccountUID"):
                     value = "@portable_account"
                 elif name in ("CharacterUniqueNumber", "CharacterUID", "Possess"):
-                    value = "@portable_character"
+                    value = f"(SELECT new_uid FROM @characters WHERE old_uid=src.[{name}])"
                 if table == "td_Character":
                     if name in ("GuildUniqueNumber", "LastPartyID"):
                         value = "0"
@@ -470,8 +523,18 @@ class PortableSaves:
             source = row_source(table, columns)
             if table == "td_Character":
                 updates = ",".join(f"{name}={value}" for name, value in zip(fields, expressions))
-                statements.append(f"UPDATE dest SET {updates} FROM {qualified(table)} dest CROSS JOIN {source} src"
-                                  " WHERE dest.UniqueNumber=@portable_character;")
+                statements.append(
+                    "DELETE FROM dbo.td_Character WHERE AccountUniqueNumber=@portable_account"
+                    " AND UniqueNumber NOT IN(SELECT new_uid FROM @characters);"
+                    f" UPDATE dest SET {updates} FROM {qualified(table)} dest JOIN @characters m ON dest.UniqueNumber=m.new_uid"
+                    f" JOIN {source} src ON src.UniqueNumber=m.old_uid;"
+                    f" MERGE {qualified(table)} AS dest USING (SELECT src.* FROM {source} src"
+                    " WHERE NOT EXISTS(SELECT 1 FROM @characters m WHERE m.old_uid=src.UniqueNumber)) src ON 1=0"
+                    f" WHEN NOT MATCHED THEN INSERT([AccountName],[AccountUniqueNumber],{','.join(fields)})"
+                    " VALUES((SELECT AccountName FROM dbo.td_Character WHERE UniqueNumber=@portable_character),"
+                    f"@portable_account,{','.join(expressions)})"
+                    " OUTPUT src.UniqueNumber,inserted.UniqueNumber INTO @characters;"
+                )
             elif table == "td_Account":
                 updates = ",".join(f"{name}={value}" for name, value in zip(fields, expressions))
                 statements.append(f"UPDATE dest SET {updates} FROM {qualified(table)} dest CROSS JOIN {source} src"
@@ -494,5 +557,6 @@ class PortableSaves:
             {"name": "@xml", "type": "NVarChar", "size": -1, "value": document_xml(payload["tables"])},
             {"name": "@checkpoint", "type": "VarChar", "size": 64, "value": checkpoint["id"]},
             {"name": "@mileage", "type": "Int", "value": payload["mileage"]},
+            {"name": "@source_character", "type": "Int", "value": payload["owner"]["character"]},
         ))
         self.database.query("atum2_db_1", "\n".join(statements), parameters)

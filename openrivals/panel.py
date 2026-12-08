@@ -18,6 +18,7 @@ from .instance import PanelInstance
 from .market import Market
 from .mission_credits import MissionCredits
 from .destruction_auction import DestructionAuction
+from .events import EventCalendar
 from .runtime import browser_command, diagnose, ipv4_addresses, sql_services
 from .prepare_runtime import PRIVATE, SERVER, RuntimeSetupError
 from .servers import GameServers
@@ -67,18 +68,19 @@ class PanelServer(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.authority = f"127.0.0.1:{self.server_port}"
 
-    def snapshot(self):
+    def snapshot(self, *, defer_checks=False):
         if self.setup_refresh and self.installation and self.installation.status()["status"] == "ready":
             self.services = sql_services()
             self.database_initialized = False
             self.setup_refresh = False
         state = self.store.snapshot()
         world = next(world for world in state["worlds"] if world["id"] == state["selected_world"])
-        game = self.game_state(world)
+        game = ({"ready": False, "characters": [], "error": "Checking the local database..."}
+                if defer_checks else self.game_state(world))
         runtime = diagnose(world, self.services)
         if world["kind"] == "local":
             for check in runtime["checks"]:
-                if check["name"] == "SQL Server":
+                if check["name"] == "SQL Server" and not defer_checks:
                     check.update(
                         status="ready" if game["ready"] else "blocked",
                         detail=(
@@ -86,11 +88,13 @@ class PanelServer(ThreadingHTTPServer):
                             if game["ready"] else game["error"]
                         ),
                     )
-                elif check["name"] == "Pilot and inventory integration" and game["ready"]:
+                elif check["name"] == "Pilot and inventory integration":
                     check.update(
-                        status="ready",
+                        status="pending" if defer_checks else "ready" if game["ready"] else "blocked",
                         detail=f"Real game characters and inventory connected. {len(game['characters'])} character(s). Client launch is experimental; gameplay verification and save transfer remain pending.",
                     )
+                    if not game["ready"]:
+                        check["detail"] = f"Pilot and inventory checks need a working database connection: {game['error']}"
                 elif check["name"] == "Server addressing" and (PRIVATE / "runtime.json").is_file():
                     check.update(
                         status="ready",
@@ -101,7 +105,8 @@ class PanelServer(ThreadingHTTPServer):
             "display_resolutions": list(DISPLAY_RESOLUTIONS),
             "display_modes": list(DISPLAY_MODES),
             "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking",
-                             "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer", "inventory-editor"],
+                             "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer",
+                             "hostname-multiplayer", "inventory-editor", "account-inventory", "server-recovery", "event-calendar", "level-rewards"],
             "npc_limits": dict(NPC_LIMITS),
             "runtime": runtime,
             "game": game,
@@ -203,19 +208,34 @@ class PanelServer(ThreadingHTTPServer):
         except DatabaseError as error:
             return {"ready": False, "characters": [], "error": str(error)}
 
-    def inventory(self):
+    def inventory(self, character_id=None):
         state = self.snapshot()
         if not state["game"]["ready"]:
             raise DatabaseError(state["game"]["error"])
-        character = next(
+        primary = next(
             (item for item in state["game"]["characters"] if item["profile_id"] == state["selected_pilot"]),
             None,
         )
+        characters = [
+            item for item in state["game"]["characters"]
+            if primary and item["account_id"] == primary["account_id"]
+        ]
+        character = primary
+        if character_id is not None:
+            if type(character_id) is not int or not 0 < character_id <= 2147483647:
+                raise ValidationError("Choose a valid account character.")
+            character = next((item for item in characters if item["id"] == character_id), None)
+            if character is None:
+                raise ValidationError("That character does not belong to the selected pilot's account. Refresh inventory.")
         items = self.database.inventory(character["id"]) if character else []
-        self.add_item_icons(items)
+        warehouse = self.database.inventory(character["id"], storage=1) if character else []
+        self.add_item_icons(items + warehouse)
         return {
             "character": character,
+            "characters": characters,
+            "max_characters": 3,
             "items": items,
+            "warehouse": warehouse,
         }
 
     def add_item_icons(self, items):
@@ -242,8 +262,9 @@ class PanelServer(ThreadingHTTPServer):
             raise ValidationError("Request body must be an object.")
         if action.startswith("multiplayer."):
             self.portable_saves.require_idle()
-            if action == "multiplayer.host" and set(data) in ({"address", "approve_uac"}, {"address", "approve_uac", "internet"}):
-                self.coop.host(data["address"], data["approve_uac"], data.get("internet", False))
+            if action == "multiplayer.host" and {"address", "approve_uac"} <= set(data) <= {"address", "approve_uac", "internet", "local_only"}:
+                self.coop.host(data["address"], data["approve_uac"], data.get("internet", False),
+                               local_only=data.get("local_only", False))
             elif action == "multiplayer.stop_host" and not data:
                 self.coop.stop_host()
             elif action == "multiplayer.join" and set(data) in ({"address"}, {"invitation"}):
@@ -313,7 +334,14 @@ class PanelServer(ThreadingHTTPServer):
             self.client.require_stopped()
             self.servers.stop()
             return
-        if action in ("server.start", "client.launch"):
+        if action == "server.stop_all":
+            if data:
+                raise ValidationError("Stop all does not accept additional options.")
+            self.client.require_recovery_stopped()
+            self.coop.stop_idle_host()
+            self.servers.stop_all()
+            return
+        if action in ("server.start", "server.restart", "client.launch"):
             state = self.store.snapshot()
             world = next(item for item in state["worlds"] if item["id"] == state["selected_world"])
             if world["kind"] != "local":
@@ -327,6 +355,13 @@ class PanelServer(ThreadingHTTPServer):
                 if not state["selected_pilot"]:
                     raise ValidationError("Select a pilot with a real game character first.")
                 self.client.launch(state["selected_pilot"], display=state["display"])
+            elif action == "server.restart":
+                if data:
+                    raise ValidationError("Restart uses the selected world's saved settings.")
+                self.portable_saves.require_idle()
+                self.client.require_recovery_stopped()
+                self.coop.stop_idle_host()
+                self.servers.stop_all(restart=True, npc=world.get("npc"))
             else:
                 self.servers.start(npc=world.get("npc"))
             return
@@ -385,7 +420,7 @@ class PanelServer(ThreadingHTTPServer):
                         raise ValidationError("This profile has a game save. Game-pilot deletion is not implemented; nothing was deleted.")
         self.store.mutate(action, data)
 
-    def edit_inventory(self, data):
+    def edit_inventory(self, data, *, reward=None):
         from .inventory import InventoryEditor
 
         self.require_local_database()
@@ -395,13 +430,16 @@ class PanelServer(ThreadingHTTPServer):
         self.require_offline()
         state = self.store.snapshot()
         identifier = data.get("profile_id")
-        if identifier != state["selected_pilot"]:
+        if reward is None and identifier != state["selected_pilot"]:
             raise ValidationError("The selected pilot changed. Refresh inventory before editing.")
-        if set(data)-{"profile_id", "operation", "item_id", "item_uid", "quantity", "expected_quantity"}:
+        if reward is not None and not any(pilot["id"] == identifier for pilot in state["pilots"]):
+            raise ValidationError("Choose one of this dashboard's saved pilots.")
+        if set(data)-{"profile_id", "character_id", "operation", "item_id", "item_uid", "quantity", "expected_quantity"}:
             raise ValidationError("Unsupported inventory edit fields.")
         command = InventoryEditor.command(
             identifier, data.get("operation"),
             **{key: value for key, value in data.items() if key not in ("profile_id", "operation")},
+            **({"reward_id": reward["id"], "reward_revision": reward["native_revision"]} if reward else {}),
         )
         with self.portable_saves.lock:
             self.portable_saves.capture(identifier)
@@ -413,6 +451,22 @@ class PanelServer(ThreadingHTTPServer):
                     f"Inventory was updated, but its new checkpoint failed: {error}. "
                     "Refresh inventory and export a checkpoint before playing."
                 ) from error
+
+    def regrant_reward(self, data):
+        with self.operation_lock:
+            if set(data) != {"profile_id", "reward_id", "revision"}:
+                raise ValidationError("Choose a pilot and a current level-up reward.")
+            self.require_setup_idle()
+            self.coop.away.require_home()
+            self.portable_saves.require_idle()
+            self.require_local_database()
+            self.require_offline()
+            reward = EventCalendar(self.database).level_reward(data["reward_id"], data["revision"])
+            self.edit_inventory({
+                "profile_id": data["profile_id"], "operation": "add",
+                "item_id": reward["target_id"], "quantity": reward["quantity"],
+            }, reward=reward)
+            return {"saved": True, "message": "Level-up reward re-granted with before/after checkpoints. Log in to receive it in cargo."}
 
     def market_status(self):
         state = self.snapshot()
@@ -450,6 +504,23 @@ class PanelServer(ThreadingHTTPServer):
         self.require_local_database()
         return {**MissionCredits(self.database).status(),
                 "native_supported": b"OpenRivals_UpdateRewardQuest" in (SERVER / "Bin" / "FieldServer.exe").read_bytes()}
+
+    def event_status(self):
+        self.require_local_database()
+        return EventCalendar(self.database).status()
+
+    def schedule_event(self, data):
+        with self.operation_lock:
+            self.require_setup_idle()
+            self.coop.away.require_home()
+            self.portable_saves.require_idle()
+            self.require_local_database()
+            if self.coop.peer_server:
+                raise ValidationError("Stop hosting before changing event schedules.")
+            if self.servers.snapshot()["state"] != "stopped":
+                raise ValidationError("Stop the game servers before saving event dates. Start them afterwards to apply.")
+            self.require_offline()
+            return EventCalendar(self.database).schedule(data)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -504,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"application": "OpenRivals", "pid": os.getpid()})
             elif path == "/api/state":
                 if self.authorized():
-                    self.reply(200, self.server.snapshot())
+                    self.reply(200, self.server.snapshot(defer_checks=parse_qs(urlsplit(self.path).query).get("checks") == ["defer"]))
             elif path == "/api/live":
                 if self.authorized():
                     self.reply(200, self.server.live_state())
@@ -523,7 +594,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, self.server.map_monitor.catalogue())
             elif path == "/api/inventory":
                 if self.authorized():
-                    self.reply(200, self.server.inventory())
+                    parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    if set(parameters) - {"character_id"} or any(len(value) != 1 for value in parameters.values()):
+                        raise ValidationError("Provide one account character.")
+                    value = parameters.get("character_id", [None])[0]
+                    if value is not None and (not value.isascii() or not value.isdecimal() or len(value) > 10):
+                        raise ValidationError("Choose a valid account character.")
+                    self.reply(200, self.server.inventory(int(value) if value is not None else None))
             elif path == "/api/item-catalogue":
                 if self.authorized():
                     from .inventory import InventoryEditor
@@ -554,6 +631,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/destruction-auction":
                 if self.authorized():
                     self.reply(200, self.server.destruction_auction_status())
+            elif path == "/api/events":
+                if self.authorized():
+                    self.reply(200, self.server.event_status())
             elif path in ASSETS:
                 filename, content_type = ASSETS[path]
                 content = (UI / filename).read_bytes()
@@ -595,6 +675,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/action":
                 self.server.action(payload)
                 self.reply(200, self.server.snapshot())
+            elif self.path == "/api/events/schedule":
+                self.reply(200, self.server.schedule_event(payload))
+            elif self.path == "/api/events/regrant":
+                self.reply(200, self.server.regrant_reward(payload))
+            elif self.path == "/api/servers/action":
+                if set(payload) != {"action", "data"} or payload["action"] not in ("server.start", "server.stop_all", "server.restart"):
+                    raise ValidationError("Choose Start, Stop all or Restart.")
+                self.server.action(payload)
+                self.reply(200, {**self.server.live_state(), "multiplayer": self.server.coop.status()})
             elif self.path == "/api/saves/export":
                 self.reply(200, self.server.export_save(payload))
             elif self.path == "/api/saves/import":

@@ -1,13 +1,16 @@
 import hashlib
+import json
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 from openrivals.prepare_runtime import RuntimeSetupError, configure, configure_field, credential_key
-from openrivals.servers import GameServers, SERVERS, StartupLog, apply_pending_field_update
+from openrivals.servers import DetectedProcess, GameServers, SERVERS, StartupLog, apply_pending_field_update, detect_native_processes
 
 
 class NativeUpdateTests(unittest.TestCase):
@@ -77,6 +80,7 @@ class Process:
         self.pid = pid
         self.returncode = None
         self.terminate = Mock(side_effect=lambda: setattr(self, "returncode", -1))
+        self.close_handle = Mock()
 
     def poll(self):
         return self.returncode
@@ -87,9 +91,60 @@ class Process:
         return self.returncode
 
 
+class DetectionTests(unittest.TestCase):
+    def test_only_exact_installation_paths_are_opened_and_identity_races_release_handles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server = Path(directory)
+            rows = [
+                {"Name": "FieldServer.exe", "ProcessId": 10, "ExecutablePath": str(server / "Bin" / "FieldServer.exe")},
+                {"Name": "NPCServer.exe", "ProcessId": 11, "ExecutablePath": str(server / "other" / "NPCServer.exe")},
+            ]
+            process = Process(10)
+            with patch("openrivals.servers.SERVER", server), \
+                    patch("openrivals.servers.subprocess.run", return_value=Mock(returncode=0, stdout=json.dumps(rows))), \
+                    patch("openrivals.servers.DetectedProcess", return_value=process) as open_process:
+                self.assertEqual(detect_native_processes(), [("FieldServer", process)])
+                open_process.assert_called_once_with(10, server / "Bin" / "FieldServer.exe")
+                rows.append({"Name": "PreServer.exe", "ProcessId": 12,
+                             "ExecutablePath": str(server / "Bin" / "PreServer.exe")})
+                with patch("openrivals.servers.subprocess.run", return_value=Mock(returncode=0, stdout=json.dumps(rows))):
+                    open_process.side_effect = [process, RuntimeSetupError("Process identity changed")]
+                    with self.assertRaisesRegex(RuntimeSetupError, "identity changed"):
+                        detect_native_processes()
+                process.close_handle.assert_called_once()
+
+    def test_unverifiable_process_paths_fail_closed(self):
+        row = {"Name": "FieldServer.exe", "ProcessId": 10, "ExecutablePath": None}
+        with patch("openrivals.servers.subprocess.run", return_value=Mock(returncode=0, stdout=json.dumps(row))), \
+                patch("openrivals.servers.DetectedProcess") as open_process:
+            with self.assertRaisesRegex(RuntimeSetupError, "Cannot verify"):
+                detect_native_processes()
+            open_process.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process handles")
+    def test_real_process_handles_validate_image_path_and_observe_exit_without_pid_reopening(self):
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as child:
+            process = None
+            try:
+                with self.assertRaisesRegex(RuntimeSetupError, "identity"):
+                    DetectedProcess(child.pid, Path(sys.executable).with_name("unrelated.exe"))
+                process = DetectedProcess(child.pid, sys.executable)
+                self.assertIsNone(process.poll())
+                child.terminate()
+                child.wait(timeout=5)
+                self.assertIsNotNone(process.wait(timeout=5))
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait(timeout=5)
+                if process:
+                    process.close_handle()
+
+
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.children = {}
+        self.next_pid = 100
         self.closed = []
         self.job = Mock()
         self.preflight = Mock()
@@ -102,10 +157,12 @@ class ServerTests(unittest.TestCase):
             preflight=self.preflight, spawn=self.spawn, inspect=self.inspect,
             close=self.close_process, job_factory=lambda: self.job, startup_timeout=0,
             monitor=self.monitor,
+            discover=lambda: [],
         )
 
     def spawn(self, name):
-        child = Process(100 + len(self.children))
+        child = Process(self.next_pid)
+        self.next_pid += 1
         self.children[name] = child
         return child
 
@@ -120,9 +177,90 @@ class ServerTests(unittest.TestCase):
         process.returncode = 0
 
     def wait(self):
-        self.runtime.worker.join(timeout=3)
-        self.assertFalse(self.runtime.worker.is_alive())
+        deadline = time.monotonic() + 3
+        while True:
+            worker = self.runtime.worker
+            worker.join(timeout=max(0, deadline - time.monotonic()))
+            self.assertFalse(worker.is_alive())
+            if self.runtime.worker is worker:
+                break
         return self.runtime.snapshot()
+
+    def test_non_listening_leftovers_are_detected_and_stopped_without_starting_duplicates(self):
+        orphans = [("FieldServer", Process(900)), ("NPCServer", Process(901))]
+        self.runtime.discover = lambda: [(name, process) for name, process in orphans if process.poll() is None]
+        self.assertEqual(self.runtime.snapshot()["state"], "detected")
+        self.assertEqual(len(self.runtime.snapshot()["detected"]), 2)
+        with self.assertRaisesRegex(RuntimeSetupError, "already running"):
+            self.runtime.start()
+        self.assertEqual(self.children, {})
+        self.runtime.stop_all()
+        self.assertEqual(self.wait()["state"], "stopped")
+        self.assertEqual(self.closed, ["NPCServer", "FieldServer"])
+        for _, process in orphans:
+            process.terminate.assert_not_called()
+            self.assertTrue(process.close_handle.called)
+
+    def test_restart_closes_managed_and_leftover_processes_before_spawning_with_saved_settings(self):
+        self.runtime.start()
+        self.wait()
+        original = list(self.children.values())
+        orphan = Process(900)
+        self.runtime.discover = lambda: [("NPCServer", orphan)] if orphan.poll() is None else []
+        self.runtime.stop_all(restart=True, npc={"respawn_speed": 2, "population": 3})
+        state = self.wait()
+        self.assertEqual(state["state"], "running")
+        self.assertEqual(state["npc"], {"respawn_speed": 2, "population": 3})
+        self.assertTrue(all(process.poll() is not None for process in original))
+        self.assertIsNotNone(orphan.poll())
+        self.assertEqual(self.closed[:2], ["NPCServer", "NPCServer"])
+        self.assertEqual(self.preflight.call_count, 2)
+        self.runtime.close()
+
+    def test_failed_leftover_shutdown_does_not_force_kill_or_restart(self):
+        orphan = Process(900)
+        self.runtime.discover = lambda: [("FieldServer", orphan)] if orphan.poll() is None else []
+        self.runtime.request_close = lambda process, name: None
+        with self.assertLogs("openrivals", "ERROR"):
+            self.runtime.stop_all(restart=True)
+            state = self.wait()
+        self.assertEqual(state["state"], "detected")
+        self.assertIn("not force-killed", state["error"])
+        orphan.terminate.assert_not_called()
+        self.preflight.assert_not_called()
+        self.assertEqual(self.children, {})
+        orphan.returncode = 0
+        self.runtime.close()
+
+    def test_failed_detection_never_reports_stopped_or_attempts_recovery(self):
+        self.runtime.discover = Mock(side_effect=OSError("Access denied"))
+        with self.assertLogs("openrivals", "ERROR"):
+            self.assertEqual(self.runtime.snapshot()["state"], "unknown")
+            with self.assertRaisesRegex(RuntimeSetupError, "Access denied"):
+                self.runtime.stop_all(restart=True)
+        self.preflight.assert_not_called()
+        self.assertEqual(self.closed, [])
+
+    def test_stop_during_restart_cancels_the_queued_start(self):
+        self.runtime.start()
+        self.wait()
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed_close(process, name):
+            entered.set()
+            if not release.wait(timeout=2):
+                raise RuntimeSetupError("Test did not release shutdown")
+            self.close_process(process, name)
+
+        self.runtime.request_close = delayed_close
+        self.runtime.stop_all(restart=True)
+        try:
+            self.assertTrue(entered.wait(timeout=2))
+            self.runtime.stop()
+        finally:
+            release.set()
+        self.assertEqual(self.wait()["state"], "stopped")
+        self.preflight.assert_called_once()
 
     def test_start_is_idempotent_and_stop_closes_only_owned_children_in_reverse_order(self):
         self.runtime.start()

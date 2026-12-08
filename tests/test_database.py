@@ -75,10 +75,25 @@ class DatabaseTests(unittest.TestCase):
                 with self.subTest(face=face), self.assertRaises(DatabaseError):
                     Database().edit_pilot(identifier, "Male", pilot_face=face)
             for balances in ({}, {**valid, "cash": True}, {**valid, "spi": -1},
-                             {**valid, "mileage": 2000000001}, {**valid, "cash": 1.5}):
+                             {**valid, "mileage": 2000000001}, {**valid, "cash": 1.5},
+                             {**valid, "war_points": -1}, {**valid, "war_points": True},
+                             {**valid, "racing_points": 2000000001}, {**valid, "racing_points": 1.5},
+                             {**valid, "web_points": 1}):
                 with self.subTest(balances=balances), self.assertRaises(DatabaseError):
                     Database().edit_pilot(identifier, "Male", balances=balances)
             query.assert_not_called()
+
+    def test_point_balances_are_parameterized_and_legacy_wallets_leave_them_unset(self):
+        balances = {"spi": 1, "cash": 2, "mileage": 3, "war_points": 2000000000, "racing_points": 0}
+        with patch.object(Database, "query") as query:
+            Database().edit_pilot(uuid.uuid4().hex, "Male", balances=balances)
+            parameters = {p["name"]: p["value"] for p in query.call_args.args[2]}
+            self.assertEqual(parameters["@war_points"], 2000000000)
+            self.assertEqual(parameters["@racing_points"], 0)
+            Database().edit_pilot(uuid.uuid4().hex, "Male", balances={"spi": 1, "cash": 2, "mileage": 3})
+            parameters = {p["name"]: p["value"] for p in query.call_args.args[2]}
+            self.assertIsNone(parameters["@war_points"])
+            self.assertIsNone(parameters["@racing_points"])
 
     def test_mission_policy_rejects_invalid_percentages_before_sql(self):
         with patch.object(Database, "query") as query:
@@ -143,23 +158,30 @@ class LiveDatabaseTests(unittest.TestCase):
         character = database.create_pilot(profile)
         self.assertEqual(character["pilot_face"], 103)
         database.edit_pilot(profile["id"], "Female", pilot_face=3,
-                            balances={"spi": 123456, "cash": 234567, "mileage": 345678})
+                            balances={"spi": 123456, "cash": 234567, "mileage": 345678,
+                                      "war_points": 2000000000, "racing_points": 987654})
         saved = next(row for row in database.characters() if row["id"] == character["id"])
-        self.assertEqual({key: saved[key] for key in ("gender", "pilot_face", "spi", "cash", "mileage")},
-                         {"gender": "Female", "pilot_face": 3, "spi": 123456, "cash": 234567, "mileage": 345678})
+        self.assertEqual({key: saved[key] for key in ("gender", "pilot_face", "spi", "cash", "mileage", "war_points", "racing_points")},
+                         {"gender": "Female", "pilot_face": 3, "spi": 123456, "cash": 234567, "mileage": 345678,
+                          "war_points": 2000000000, "racing_points": 987654})
         parameters = [{"name": "@character", "type": "Int", "value": character["id"]}]
         database.query("atum2_db_1", "DELETE FROM td_Store WHERE Possess=@character AND ItemStorage=0 AND ItemNum=7000022;", parameters)
         database.edit_pilot(profile["id"], "Male", pilot_face=104, balances={"spi": 0, "cash": 0, "mileage": 0})
         saved = next(row for row in database.characters() if row["id"] == character["id"])
         self.assertEqual([saved[key] for key in ("pilot_face", "spi", "cash", "mileage")], [104, 0, 0, 0])
+        self.assertEqual([saved[key] for key in ("war_points", "racing_points")], [2000000000, 987654])
+        database.edit_pilot(profile["id"], "Male", pilot_face=104,
+                            balances={"spi": 0, "cash": 0, "mileage": 0, "war_points": 0, "racing_points": 0})
         database.query("atum2_db_1", """
             UPDATE a SET ConnectingServerGroupID=1 FROM atum2_db_account.dbo.td_Account a
             JOIN td_Character c ON c.AccountUniqueNumber=a.AccountUniqueNumber WHERE c.UniqueNumber=@character;
         """, parameters)
         with self.assertLogs("openrivals", "WARNING"), self.assertRaisesRegex(DatabaseError, "still online"):
-            database.edit_pilot(profile["id"], "Female", pilot_face=1, balances={"spi": 5, "cash": 6, "mileage": 7})
+            database.edit_pilot(profile["id"], "Female", pilot_face=1,
+                                balances={"spi": 5, "cash": 6, "mileage": 7, "war_points": 8, "racing_points": 9})
         saved = next(row for row in database.characters() if row["id"] == character["id"])
-        self.assertEqual([saved[key] for key in ("pilot_face", "spi", "cash", "mileage")], [104, 0, 0, 0])
+        self.assertEqual([saved[key] for key in ("pilot_face", "spi", "cash", "mileage", "war_points", "racing_points")],
+                         [104, 0, 0, 0, 0, 0])
 
     def test_mission_rewards_round_once_prevent_replay_and_preserve_overflow(self):
         database = Database()

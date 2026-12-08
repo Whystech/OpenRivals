@@ -13,6 +13,7 @@ from openrivals.transformation_cards import TransformationCards, expand_item_cac
 def cache_fixture():
     template = bytearray(576)
     struct.pack_into("<iB40s3xf", template, 0, 7027810, 20, b"Standard hologram", 0.5)
+    struct.pack_into("<H", template, 68, 61695)
     struct.pack_into("<H", template, 120, 231)
     struct.pack_into("<f", template, 136, 2063100)
     struct.pack_into("<i", template, 172, 1800000)
@@ -26,7 +27,7 @@ def cache_fixture():
 def card_fixture(monster=2000100):
     return {
         "ItemNum": 10000000 + monster, "MonsterID": monster,
-        "ItemName": f"[Hologram Card] NPC {monster}", "AbilityMin": 0.125,
+        "ItemName": f"[Hologram Card - Extra] NPC {monster}", "AbilityMin": 0.125,
         "Description": f"Temporary disguise for NPC {monster}.",
     }
 
@@ -43,6 +44,8 @@ class TransformationCardTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<i", record)[0], card["ItemNum"])
         self.assertEqual(record[5:45].split(b"\0")[0].decode("ascii"), card["ItemName"])
         self.assertEqual(struct.unpack_from("<f", record, 48)[0], card["AbilityMin"])
+        self.assertEqual(struct.unpack_from("<H", record, 68)[0] & 256, 256)
+        self.assertEqual(struct.unpack_from("<H", record, 68)[0] & 61695, 61695)
         self.assertEqual(struct.unpack_from("<f", record, 136)[0], card["MonsterID"])
         self.assertEqual(struct.unpack_from("<i", record, 172)[0], 1800000)
         self.assertEqual(struct.unpack_from("<I", record, 244)[0], 0)
@@ -51,6 +54,17 @@ class TransformationCardTests(unittest.TestCase):
         repaired = expand_item_cache(updated, [changed])
         self.assertEqual(struct.unpack_from("<f", repaired, 1160 + 48)[0], 0.25)
         self.assertEqual(struct.unpack_from("<i", repaired, 4)[0], 3)
+
+    def test_existing_generated_card_gets_new_name_and_gear_mask(self):
+        card = card_fixture()
+        old_card = {**card, "ItemName": "[Hologram Card] NPC 2000100"}
+        old = bytearray(expand_item_cache(cache_fixture(), [old_card]))
+        struct.pack_into("<H", old, 1160 + 68, 61695)
+        updated = expand_item_cache(bytes(old), [card])
+        self.assertEqual(updated[8:1160], old[8:1160])
+        self.assertEqual(updated[1165:1205].split(b"\0")[0].decode(), card["ItemName"])
+        self.assertEqual(struct.unpack_from("<H", updated, 1160 + 68)[0], 65535)
+        self.assertEqual(expand_item_cache(updated, [card]), updated)
 
     def test_bad_layout_invalid_cards_and_reserved_id_collisions_fail_explicitly(self):
         original = cache_fixture()
@@ -118,7 +132,9 @@ class LiveTransformationCardTests(unittest.TestCase):
             SET NOCOUNT ON;
             SET XACT_ABORT ON;
             BEGIN TRANSACTION;
-            SELECT * INTO #OriginalItems FROM dbo.ti_ItemInfo;
+            SELECT * INTO #OriginalItems FROM dbo.ti_ItemInfo
+                WHERE NOT (Kind=20 AND DestParameter1=231
+                    AND ItemNum=10000000+CAST(ParameterValue1 AS int));
             SELECT * INTO #OriginalRewards FROM dbo.ti_MysteryItemDrop;
             EXEC sys.sp_executesql @migration;
             IF EXISTS (SELECT * FROM #OriginalItems EXCEPT SELECT * FROM dbo.ti_ItemInfo)
@@ -140,7 +156,9 @@ class LiveTransformationCardTests(unittest.TestCase):
             );
             SELECT COUNT(*) AS invalid FROM dbo.ti_ItemInfo
             WHERE ItemNum=10000000+CAST(ParameterValue1 AS int) AND DestParameter1=231
-                AND (LEN(ItemName)>39 OR AbilityMin<=0 OR Price<>0 OR CashPrice<>0);
+                AND (LEN(ItemName)>39 OR ItemName NOT LIKE '[[]Hologram Card - Extra] %'
+                    OR ReqUnitKind<>65535 OR Description NOT LIKE '%(A/B/M/I)%'
+                    OR AbilityMin<=0 OR Price<>0 OR CashPrice<>0);
             EXEC sys.sp_executesql @migration;
             ROLLBACK;
         """)
@@ -191,3 +209,31 @@ class LiveTransformationCardTests(unittest.TestCase):
             ) difference;
         """)
         self.assertEqual(tables, [[{"changed": 0}], [{"changed": 0}]])
+
+    def test_existing_generated_card_is_upgraded_without_changing_original_template(self):
+        tables = self.migration("""
+            SET NOCOUNT ON;
+            SET XACT_ABORT ON;
+            BEGIN TRANSACTION;
+            SELECT * INTO #TemplateBefore FROM dbo.ti_ItemInfo WHERE ItemNum=7027810;
+            EXEC sys.sp_executesql @migration;
+            DECLARE @item int;
+            SELECT TOP(1) @item=ItemNum FROM dbo.ti_ItemInfo
+                WHERE Kind=20 AND DestParameter1=231
+                    AND ItemNum=10000000+CAST(ParameterValue1 AS int)
+                ORDER BY ItemNum;
+            UPDATE dbo.ti_ItemInfo SET ReqUnitKind=61695,
+                ItemName='[Hologram Card] Old',Description='B/M/I only' WHERE ItemNum=@item;
+            EXEC sys.sp_executesql @migration;
+            SELECT ItemName,ReqUnitKind,Description FROM dbo.ti_ItemInfo WHERE ItemNum=@item;
+            IF EXISTS (SELECT * FROM #TemplateBefore EXCEPT SELECT * FROM dbo.ti_ItemInfo)
+                THROW 50193, 'The original template changed.', 1;
+            ROLLBACK;
+        """)
+        card = tables[2][0]
+        self.assertTrue(card["ItemName"].startswith("[Hologram Card - Extra] "))
+        self.assertLessEqual(len(card["ItemName"].encode("cp1252")), 39)
+        self.assertEqual(card["ReqUnitKind"], 65535)
+        self.assertIn("(A/B/M/I)", card["Description"])
+        self.assertNotRegex(card["ItemName"], r"\d{7}$")
+        self.assertIn("Hologram:", card["Description"])

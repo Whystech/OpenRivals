@@ -108,14 +108,6 @@ def diagnose(world, database_services):
             "status": "pending",
             "detail": "Profiles are launcher metadata only. Real characters, inventory and save transfer require game-database integration.",
         },
-        {
-            "name": "Rate integration",
-            "status": "pending",
-            "detail": (
-                "Multipliers are saved as a local-world preset; they do not change game rates yet."
-                if world["kind"] == "local" else "The host controls rates on remote worlds."
-            ),
-        },
     ])
     return {"checks": checks, "can_play": False, "game_running": False}
 

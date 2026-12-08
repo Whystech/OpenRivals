@@ -5,9 +5,25 @@ from unittest.mock import Mock
 
 from openrivals.database import Database, DatabaseError
 from openrivals.inventory import InventoryEditor
+from openrivals.native_names import creature_name, resolve_holograms
 
 
 class InventoryTests(unittest.TestCase):
+    def test_full_hologram_names_preserve_native_identity_and_unknowns_are_explicit(self):
+        rows = [{"item_id": 12015400, "name": "[Hologram Card - Extra] Egg of  2015400",
+                 "monster_id": 2015400, "monster_name": "\\yEgg of Hornian Queen\\y"},
+                {"item_id": 7028180, "name": "Original card", "monster_id": 2090000,
+                 "monster_name": "Driver Central Tower"},
+                {"item_id": 7, "name": "Not a hologram"}]
+        result = resolve_holograms(rows)
+        self.assertEqual(result[0]["name"], "[Hologram Card - Extra] Egg of Hornian Queen")
+        self.assertEqual(result[0]["item_id"], 12015400)
+        self.assertEqual(result[1]["name"], "Original card / Driver Central Tower")
+        self.assertEqual(result[1]["native_name"], "Original card")
+        self.assertEqual(result[2], {"item_id": 7, "name": "Not a hologram"})
+        self.assertEqual(creature_name(2090201, None, "V-Vipera"), "V-Vipera (variant 1)")
+        self.assertEqual(creature_name(2090100, ""), "Unnamed creature")
+
     def test_search_is_bounded_parameterized_and_treats_wildcards_literally(self):
         database = Mock()
         database.query.return_value = [[{"item_id": number} for number in range(51)]]
@@ -31,6 +47,8 @@ class InventoryTests(unittest.TestCase):
             ("remove", {"item_uid": "1 OR 1=1", "expected_quantity": 1}),
             ("remove", {"item_uid": True, "expected_quantity": 1}),
             ("remove", {"item_uid": "9223372036854775808", "expected_quantity": 1}),
+            ("add", {"item_id": 7029020, "quantity": 1, "character_id": True}),
+            ("add", {"item_id": 7029020, "quantity": 1, "character_id": -1}),
         ):
             with self.subTest(operation=operation, kwargs=kwargs), self.assertRaises(DatabaseError):
                 InventoryEditor.command(profile, operation, **kwargs)
@@ -53,6 +71,89 @@ class InventoryTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in dedicated local SQL tests")
 class LiveInventoryTests(unittest.TestCase):
+    def test_secondary_character_edits_cannot_touch_primary_items(self):
+        tables = self.execute("""
+            EXEC dbo.atum_CreateCharacter_FromWeb
+                @i_AccName=@account,@i_CharName='OR_secondary',@i_UnitKind=1,@i_PilotFace=100;
+            DECLARE @secondary int=(SELECT UniqueNumber FROM dbo.td_Character
+                WHERE AccountUniqueNumber=@owner AND CharacterName='OR_secondary');
+            DECLARE @before int=(SELECT COUNT(*) FROM dbo.td_Store WHERE Possess=@character);
+            EXEC sys.sp_executesql @mutation,
+                N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int,
+                  @reward int,@reward_revision varchar(64),@target int',
+                @profile,'add',7027810,NULL,9,NULL,NULL,NULL,@secondary;
+            SELECT COUNT(*) AS primary_count,@before AS expected_count FROM dbo.td_Store WHERE Possess=@character;
+            SELECT @uid=MAX(UniqueNumber) FROM dbo.td_Store WHERE Possess=@secondary AND ItemNum=7027810;
+            SELECT CurrentCount AS quantity FROM dbo.td_Store WHERE UniqueNumber=@uid;
+            BEGIN TRY
+                EXEC sys.sp_executesql @mutation,
+                    N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int,
+                      @reward int,@reward_revision varchar(64),@target int',
+                    @profile,'remove',NULL,@uid,NULL,9,NULL,NULL,@character;
+                THROW 50199,'Cross-character item removal should fail.',1;
+            END TRY BEGIN CATCH IF ERROR_NUMBER()<>50154 THROW; END CATCH;
+        """)
+        self.assertEqual(tables[-2][0]["primary_count"], tables[-2][0]["expected_count"])
+        self.assertEqual(tables[-1], [{"quantity": 9}])
+
+    def test_regrant_preserves_affixes_and_character_progression(self):
+        tables = self.execute("""
+            UPDATE dbo.td_Character SET Level=100 WHERE UniqueNumber=@character;
+            SELECT * INTO #CharacterBefore FROM dbo.td_Character WHERE UniqueNumber=@character;
+            DECLARE @reward_id int=16,@reward_item int,@reward_count int,@revision varchar(64);
+            SELECT @reward_item=r.ItemNum,@reward_count=r.Count,
+                @revision=LOWER(CONVERT(varchar(64),HASHBYTES('SHA2_256',
+                    CONVERT(nvarchar(max),(SELECT r.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER))),2))
+                FROM atum2_db_account.dbo.ti_ItemEvent r WHERE ItemEventUID=@reward_id;
+            EXEC sys.sp_executesql @mutation,
+                N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int,
+                  @reward int,@reward_revision varchar(64),@target int',
+                @profile,'add',@reward_item,NULL,@reward_count,NULL,@reward_id,@revision,NULL;
+            SELECT s.PrefixCodeNum AS prefix,s.SuffixCodeNum AS suffix,
+                r.PrefixCodeNum AS expected_prefix,r.SuffixCodeNum AS expected_suffix
+                FROM dbo.td_Store s JOIN atum2_db_account.dbo.ti_ItemEvent r ON r.ItemNum=s.ItemNum
+                WHERE s.Possess=@character AND r.ItemEventUID=@reward_id;
+            SELECT COUNT(*) AS audited FROM dbo.OpenRivalsRewardHistory
+                WHERE ProfileID=@profile AND RewardUID=@reward_id;
+            IF EXISTS (SELECT * FROM #CharacterBefore EXCEPT
+                       SELECT * FROM dbo.td_Character WHERE UniqueNumber=@character)
+                THROW 50197,'Re-grant changed pilot progression.',1;
+        """)
+        row = tables[-2][0]
+        self.assertEqual(row["prefix"], row["expected_prefix"])
+        self.assertEqual(row["suffix"], row["expected_suffix"])
+        self.assertNotEqual(row["prefix"], 0)
+        self.assertEqual(tables[-1], [{"audited": 1}])
+
+    def test_regrant_rejects_low_level_online_and_stale_rules(self):
+        for setup, revision, code in (
+            ("", "@revision", 50161),
+            ("UPDATE dbo.td_Character SET Level=3 WHERE UniqueNumber=@character;", "'0000000000000000000000000000000000000000000000000000000000000000'", 50162),
+            ("UPDATE atum2_db_account.dbo.td_Account SET ConnectingServerGroupID=10061 WHERE AccountUniqueNumber=@owner;",
+             "@revision", 50152),
+        ):
+            with self.subTest(code=code):
+                tables = self.execute("""
+                    DECLARE @reward_item int,@reward_count int,@revision varchar(64);
+                    SELECT @reward_item=r.ItemNum,@reward_count=r.Count,
+                        @revision=LOWER(CONVERT(varchar(64),HASHBYTES('SHA2_256',
+                            CONVERT(nvarchar(max),(SELECT r.* FOR JSON PATH,WITHOUT_ARRAY_WRAPPER))),2))
+                        FROM atum2_db_account.dbo.ti_ItemEvent r WHERE ItemEventUID=17;
+                """ + setup + """
+                    BEGIN TRY
+                    EXEC sys.sp_executesql @mutation,
+                        N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int,
+                          @reward int,@reward_revision varchar(64),@target int',
+                        @profile,'add',@reward_item,NULL,@reward_count,NULL,17,
+                """ + revision + f""",NULL;
+                    THROW 50199,'Re-grant should have failed.',1;
+                    END TRY BEGIN CATCH
+                        IF ERROR_NUMBER()<>{code} THROW;
+                        SELECT ERROR_NUMBER() AS rejected;
+                    END CATCH;
+                """)
+                self.assertEqual(tables[-1], [{"rejected": code}])
+
     def test_real_catalogue_filters_match_required_shape(self):
         result = InventoryEditor().search("", kind=35, max_level=12)
         self.assertGreater(len(result["items"]), 0)
@@ -90,8 +191,9 @@ class LiveInventoryTests(unittest.TestCase):
         )
 
     call = """EXEC sys.sp_executesql @mutation,
-        N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int',
-        @profile,{operation},{item},{uid},{quantity},{expected};"""
+        N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int,
+          @reward int,@reward_revision varchar(64),@target int',
+        @profile,{operation},{item},{uid},{quantity},{expected},NULL,NULL,NULL;"""
 
     def test_add_update_remove_follow_native_rules_and_leave_no_test_pilot(self):
         tables = self.execute(

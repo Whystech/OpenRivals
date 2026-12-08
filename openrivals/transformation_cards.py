@@ -1,4 +1,4 @@
-"""Extend the native hologram capsule without changing existing cards or saves."""
+"""Extend the native hologram capsule without changing original cards or saves."""
 
 import hashlib
 import math
@@ -56,6 +56,7 @@ def expand_item_cache(data, cards):
         struct.pack_into("<i", record, 0, number)
         record[5:45] = name.ljust(40, b"\0")
         struct.pack_into("<f", record, 48, scale)
+        struct.pack_into("<H", record, 68, 65535)
         struct.pack_into("<II", record, 112, 0, 0)
         struct.pack_into("<f", record, 136, monster)
         record[248:548] = description.ljust(300, b"\0")
