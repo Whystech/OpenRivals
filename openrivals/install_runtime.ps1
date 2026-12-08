@@ -1,0 +1,203 @@
+param(
+    [ValidateSet('Check','CheckMedia','Elevate','Apply')][string]$Mode = 'Check',
+    [string]$SqlInstaller = '',
+    [string]$CallerSid = '',
+    [switch]$StartSqlOnly
+)
+# Fixed privileged entry point. Never accepts commands, scripts or project roots.
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$setup = Join-Path $PSScriptRoot 'setup_local_runtime.ps1'
+$serviceName = 'MSSQL$OPENRIVALS'
+$instanceKey = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL'
+$rebootFile = Join-Path $root 'data\installation-reboot.json'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+function Test-Busy {
+    $names = @('PreServer.exe','LogServer.exe','IMServer.exe','FieldServer.exe','NPCServer.exe',
+        'Engine.atm','Engine_64.atm','Engine.exe','Engine_64.exe','Updater.atm')
+    if (@(Get-CimInstance Win32_Process | Where-Object { $_.Name -in $names }).Count) { return $true }
+    return (@(Get-NetTCPConnection -State Listen | Where-Object {
+        ($_.LocalPort -ge 15100 -and $_.LocalPort -le 15104)
+    }).Count -gt 0)
+}
+
+function Get-Instance {
+    $mapping = Get-ItemProperty -LiteralPath $instanceKey -ErrorAction SilentlyContinue
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    $instance = if ($mapping) { $mapping.OPENRIVALS } else { $null }
+    if (($instance -and $instance -ne 'MSSQL16.OPENRIVALS') -or
+        ($service -and -not $instance) -or ($instance -and -not $service)) {
+        throw 'Unknown or partial dedicated SQL instance; manual recovery required.'
+    }
+    return [bool]($instance -and $service)
+}
+
+function Test-Reboot {
+    if (Test-Path -LiteralPath $rebootFile) {
+        $saved = Get-Content -LiteralPath $rebootFile -Raw | ConvertFrom-Json
+        $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
+        if ($saved.boot -eq $boot) { return $true }
+    }
+    return ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'))
+}
+
+function Invoke-GuardedSetup([string]$Operation) {
+    # Redirect through Process rather than PowerShell's native-error stream:
+    # a failed read-only Check must return false, not terminate this helper.
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = "$PSHOME\powershell.exe"
+    $start.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$setup`" -ProjectRoot `"$root`" -Mode $Operation -Client"
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = New-Object Diagnostics.Process
+    $process.StartInfo = $start
+    try {
+        [void]$process.Start()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        [void]$stdout.GetAwaiter().GetResult()
+        [void]$stderr.GetAwaiter().GetResult()
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
+
+function Test-SystemReady {
+    return ((Invoke-GuardedSetup 'Check') -eq 0)
+}
+
+function Assert-LocalFile([string]$Path) {
+    $item = Get-Item -LiteralPath $Path
+    if ($item.PSIsContainer -or $item.Extension -ne '.exe' -or
+        $item.FullName.StartsWith('\\') -or $item.FullName -notmatch '^[A-Za-z]:\\') {
+        throw 'A local offline SQL engine setup.exe is required.'
+    }
+    $drive = New-Object System.IO.DriveInfo([IO.Path]::GetPathRoot($item.FullName))
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'Copy SQL media to a local fixed drive first.' }
+    $parent = $item
+    while ($null -ne $parent) {
+        if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'SQL media cannot use reparse points.' }
+        $parent = if ($parent -is [IO.FileInfo]) { $parent.Directory } else { $parent.Parent }
+    }
+    return $item.FullName
+}
+
+function Open-VerifiedMedia([string]$Path) {
+    $media = Assert-LocalFile $Path
+    # Keep the verified image immutable until the caller finishes using it.
+    $handle = [IO.File]::Open($media, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $signature = Get-AuthenticodeSignature -LiteralPath $media
+        if ($signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
+            throw 'SQL media must have a valid Microsoft Authenticode signature.'
+        }
+        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($media)
+        if ($version.ProductMajorPart -ne 16 -or $version.ProductName -notlike '*SQL Server*' -or
+            $version.OriginalFilename -notmatch '^SQLEXPR(?:_x64(?:_[A-Za-z]+)?)?\.exe$' -or
+            $version.FileDescription -notlike '*Express*') {
+            throw 'Use the full offline SQL Server 2022 Express SQLEXPR engine installer, not a downloader or another edition.'
+        }
+        return @{Path=$media; Handle=$handle}
+    } catch {
+        $handle.Dispose()
+        throw
+    }
+}
+
+try {
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+        throw 'Use 64-bit Windows PowerShell for SQL Server 2022 setup.'
+    }
+    if ($Mode -eq 'Check') {
+        $installed = Get-Instance
+        $running = $installed -and (Get-Service -Name $serviceName).Status -eq 'Running'
+        $ready = if ($running) { Test-SystemReady } else { $false }
+        @{sql_installed=$installed; sql_running=$running; system_ready=$ready; busy=(Test-Busy);
+            reboot_required=(Test-Reboot)} | ConvertTo-Json -Compress
+        exit 0
+    }
+    if ($Mode -eq 'CheckMedia') {
+        $verified = Open-VerifiedMedia (Join-Path $root 'installers\SQLEXPR_x64_ENU.exe')
+        try {
+            @{available=$true} | ConvertTo-Json -Compress
+        } finally { $verified.Handle.Dispose() }
+        exit 0
+    }
+    if (Test-Busy) { throw 'Stop the game and native servers before setup.' }
+    if ($Mode -eq 'Elevate') {
+        # No privileged Python, panel, game or caller-supplied script.
+        $helper = $PSCommandPath.Replace("'", "''")
+        $media = $SqlInstaller.Replace("'", "''")
+        $sid = $identity.User.Value
+        $startSwitch = if ($StartSqlOnly) { ' -StartSqlOnly' } else { '' }
+        $command = "& '$helper' -Mode Apply -CallerSid '$sid' -SqlInstaller '$media'$startSwitch; exit `$LASTEXITCODE"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $process = Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -Wait -PassThru `
+            -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded)
+        if ($process.ExitCode -eq 3010) { exit 3010 }
+        if ($process.ExitCode -ne 0) { throw 'Elevated setup failed or was cancelled.' }
+        @{completed=$true} | ConvertTo-Json -Compress
+        exit 0
+    }
+    if (-not $isAdmin -or $CallerSid -ne $identity.User.Value) {
+        throw 'Approve UAC as the current Windows user; alternate-admin credentials are not supported.'
+    }
+    if (Test-Reboot) { exit 3010 }
+    $installed = Get-Instance
+    if ($StartSqlOnly) {
+        if (-not $installed) { throw 'The dedicated OPENRIVALS SQL instance is not installed.' }
+        $service = Get-Service -Name $serviceName
+        if ($service.Status -ne 'Running') {
+            Start-Service -Name $serviceName
+            $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(30))
+        }
+        # Return before any firewall/configuration changes. The unelevated
+        # worker must inspect existing databases before deciding what is safe.
+        @{completed=$true} | ConvertTo-Json -Compress
+        exit 0
+    }
+    if (-not $installed) {
+        if (-not $SqlInstaller) { throw 'Supply the local Microsoft SQL Server 2022 Express offline SQLEXPR installer.' }
+        # Reverify after UAC, even if discovery already checked packaged media.
+        $verified = Open-VerifiedMedia $SqlInstaller
+        $media = $verified.Path
+        try {
+            if (Test-Busy) { throw 'Game or native servers started during setup.' }
+            $account = $identity.Name
+            # No SQL password on the command line. The guarded runtime routine
+            # creates the restricted game login later using parameterized SQL.
+            & $media /Q /ACTION=Install /FEATURES=SQLENGINE /INSTANCENAME=OPENRIVALS `
+                /INSTANCEID=OPENRIVALS /IACCEPTSQLSERVERLICENSETERMS /UpdateEnabled=False `
+                /SQLSYSADMINACCOUNTS="$account" /TCPENABLED=0 /NPENABLED=0 `
+                /SQLSVCSTARTUPTYPE=Automatic *> $null
+            $exitCode = $LASTEXITCODE
+        } finally { $verified.Handle.Dispose() }
+        if ($exitCode -in @(3010,1641)) {
+            $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
+            New-Item -ItemType Directory -Path (Join-Path $root 'data') -Force | Out-Null
+            @{boot=$boot} | ConvertTo-Json | Set-Content -LiteralPath $rebootFile -Encoding UTF8
+            exit 3010
+        }
+        if ($exitCode -ne 0 -or -not (Get-Instance)) { throw 'SQL offline engine setup did not complete.' }
+    }
+    if (Test-Busy) { throw 'Game or native servers started during setup.' }
+    # Critical no-op path: never restart SQL or reapply policy on a ready machine.
+    if (-not (Test-SystemReady)) {
+        if ((Invoke-GuardedSetup 'Apply') -ne 0) { throw 'Guarded SQL/firewall setup failed.' }
+    }
+    if (-not (Test-SystemReady)) { throw 'System verification failed.' }
+    @{completed=$true} | ConvertTo-Json -Compress
+    exit 0
+} catch {
+    # Deliberately do not print exception text, paths, SQL output or credentials.
+    [Console]::Error.WriteLine('OpenRivals system setup failed. Check offline SQL media, UAC, Windows Firewall and the dedicated OPENRIVALS instance.')
+    exit 1
+}

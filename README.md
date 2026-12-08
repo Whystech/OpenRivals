@@ -1,0 +1,824 @@
+# OpenRivals
+
+A local-first control panel for an ACE Online EP4.6 offline/co-op project.
+The panel follows the same general approach as OpenOrbit: Python's standard
+library serves a local HTML/CSS/JavaScript interface in an Edge/Chrome app window.
+No npm packages, Electron or .NET SDK are needed. Native item pictures use Pillow;
+paired multiplayer uses cryptography for its local TLS identity.
+
+## Windows download
+
+The Windows preview release contains `OpenRivals.exe` and its bundled Python
+runtime/dependencies. Extract the **entire** `OpenRivals-0.1.0-windows-x64.zip`
+into a writable folder, then double-click `OpenRivals.exe`. Do not move the
+executable out of its folder. No separate Python installation is needed.
+The executable is unsigned; Windows may show an unknown-publisher warning.
+Use the accompanying SHA-256 checksum to verify the downloaded archive.
+
+This is the application distribution, **not a complete game distribution**.
+Original client/server assets, native source, database backups, SQL installer,
+personal saves and credentials are not published or bundled. A fresh PC still
+needs authorized game packages in `runtime\ACEonline46` and `runtime\Server46`,
+plus the matching native protocol headers under `source\Common` used by runtime
+configuration/login. Updated native server builds are required for native-backed
+features; this release does not install or compile those game builds.
+
+Once those packages are available, use **Server & panel > Install / set up**.
+Missing SQL Express requires the Microsoft-signed SQL Server 2022 Express
+offline installer, supplied as `installers\SQLEXPR_x64_ENU.exe` or selected
+explicitly in setup. Administrator approval is requested for privileged setup;
+normal play does not require running the application as administrator.
+Keep the `data` directory when updating. Never distribute an initialized
+installation's `data`, customized game configuration or database files.
+
+Source users need Python 3.11+ and the dependencies declared in
+`pyproject.toml`. Build a Windows application with:
+
+```powershell
+python -m pip install -e ".[build]"
+python scripts\build_release.py
+```
+
+The builder creates the ZIP and `SHA256SUMS.txt` under `dist`. It excludes the
+game packages, native source and private state. Fresh-Windows setup and two-PC
+release acceptance remain unverified; this is a preview, not a fully plug-and-play
+game installer.
+
+## Definition of success
+
+OpenRivals must let a player launch the original Air Rivals client, connect to
+their own server, create or load a character, enter the world, fly and navigate,
+fight enemies, complete missions, acquire equipment, progress and persist that
+progress entirely offline. Solo play still runs a real local server. Hosting a
+server for other players to join is also required; a permanently loopback-only
+implementation is not the final product.
+
+Long term, the objective is functional parity with the original game's observable
+behavior, with a configurable foundation for custom content, gameplay changes and
+experimentation. Panel features, database access and listening server processes
+are intermediate milestones, not proof that these gameplay requirements work.
+Solo remains the default. Private-LAN hosting is an explicit dashboard action.
+
+### Required multiplayer/save model
+
+OpenRivals is one multitool used by hosts and players, not separate server and
+client products. The same installation must support solo play, hosting a world,
+and joining another host with the player's own portable pilot/save.
+
+- The player's local save is authoritative when joining. A host's older copy must
+  not replace progress made solo or on another host.
+- Remote progress must produce a durable checkpoint on the player's machine at
+  least every five minutes; preserving progress must not depend on graceful
+  logout. SQL persistence alone on the remote host is not a local backup.
+- Acknowledged checkpoints must survive client/host crashes and be imported
+  atomically, with stable pilot identity and safe account/item ID remapping.
+- Track save lineage/revisions and allow only one active writer for a pilot.
+  Concurrent branches must be detected explicitly, never silently merged,
+  duplicated, or chosen using wall-clock timestamps alone.
+- This is a trusted, player-owned co-op/RPG model, not an anti-cheat promise.
+  Without continuous replicated journaling, a sudden failure can still lose
+  progress since the last acknowledged checkpoint (at most the checkpoint
+  interval while sync is healthy). Offline/sync failures must be visible.
+
+The internal `CheckpointStore` provides flushed, atomically
+published save history, stable pilot identity, content checksums and parent-linked
+revisions. Updates require the expected local head, so a delayed remote branch
+cannot silently overwrite newer solo progress. Checksums detect corruption;
+they are not authentication or anti-cheat. Offline export/import and the automatic
+paired-session worker share this history.
+
+### Host/Join and automatic local saves
+
+Both PCs need the same prepared build and compatible database templates/timezone.
+In **Play**, the host starts its local world, selects its assigned private LAN
+IPv4 address and clicks **Host this world**. Windows permission, if needed, adds
+only the encrypted peer listener on TCP 15105, scoped to Private/LocalSubnet.
+Share the complete private invitation with the joining player.
+
+The joining player exits their game, stops their local servers, pastes the
+invitation and clicks **Join with my local pilot**. This checkpoints the local
+pilot, uploads it and launches the original client through loopback game tunnels.
+The host imports into a fresh native guest account with remapped item IDs, never
+over an existing host pilot. Guest names receive a session suffix; the player's
+stable ID and original name are preserved in checkpoints.
+
+Keep the panel open while playing. Every four minutes the worker requests a
+correlated native committed save, captures the 21 tables under SERIALIZABLE,
+validates and flushes the received checkpoint to local history, and only then
+acknowledges it. Local SQL stays frozen while away. Normal game exit attempts a
+final synchronization and restores the received progress into local SQL
+automatically. A final logout capture is retained even when an older checkpoint
+still awaits acknowledgement. Later solo progress is the source of truth on
+the next join; an old host session cannot overwrite that upload.
+
+After an interruption, use **Recover connection** or **Return to solo** with the
+game closed. If the host is unavailable, the explicitly labelled recovery action
+restores only the last checkpoint received on this PC. Unreceived progress cannot
+be recovered from an unavailable host. Interrupted imports and local-progress
+conflicts block further mutations instead of choosing a branch silently.
+Recovery also checks for an original client surviving a panel restart.
+
+The four-minute interval is a target, not a hard real-time guarantee. Requests
+retry after errors/offline pilots; checkpoint age over five minutes is marked
+overdue. Disk errors, host loss or prolonged capture/lock delays can extend that
+window. Only acknowledged local progress is protected from a sudden failure.
+
+Pairing pins the host certificate before sending saves or credentials. Only the
+three native player ports are tunneled; SQL, dashboard and native server/admin
+ports remain isolated. Invitations are private bearer credentials. This is a
+trusted co-op prototype, not an anti-cheat or public hosting service.
+
+Current limits: eight active guest sessions; host guest accounts/history are
+retained rather than garbage-collected. The pilot ownership key is stored
+separately under the private multiplayer `owners` directory, not inside exported
+checkpoint files. Back it up with the local data directory when moving PCs;
+an existing host refuses the same pilot with a different ownership key.
+
+Real pinned-TLS native Pre/Field login, world entry, committed live save, durable
+checkpoint/ACK and newer-solo rejoin have been exercised with disposable SQL
+guests, without overwriting the existing pilot. Fault tests cover receipt/restart,
+host loss and failed writes. A second physical PC and fresh-machine installation
+acceptance are still unverified.
+
+### Offline portable checkpoints
+
+**Pilots & saves > Portable pilot checkpoints** can checkpoint/export the
+selected real pilot and import an OpenRivals checkpoint file. Exit the client
+and stop all native servers first. These actions copy committed SQL state;
+they never claim to flush a running pilot's in-memory progress.
+
+The versioned payload covers 21 personal-data tables: character, inventory and
+personal warehouse, skill inventory, enchantments and item children, pets and
+socket references, timed/appearance items, quests, collections, quick slots,
+tutorials/unlocks, account balances, mileage and mission-credit records.
+Native account passwords and database credentials are not exported. Import
+uses the native pilot-creation path and one SQL transaction, generating local
+account/item identities and remapping child references. A real-schema import
+has been exercised with forced rollback, not against an existing pilot.
+
+Imports check schema/collation, field types, ownership and checkpoint lineage.
+New pilot histories can be explicitly seeded; existing local histories accept
+only the matching head or its next revision. A separate local SQL fingerprint
+also rejects unsnapshotted solo changes, so an older incoming branch cannot
+overwrite newer local gameplay. The import journal blocks game-state changes
+until an interrupted import is resumed. Only an uncommitted import can be
+cancelled; committed SQL must finish publishing its profile/checkpoint.
+
+Transfer is refused for shared/escrowed items, market/auction records and
+unclaimed account cash-store items. Guild/party identities are cleared; mail
+and other host social state do not travel. Cross-timezone timed-item conversion
+is not implemented and offset mismatches fail explicitly. History files and
+import recovery data remain private under the selected data directory.
+
+These file controls remain offline transfers; automatic joining uses the paired
+session controls described above. The native save protocol copies ammunition, countable
+items, delayed XP, timed items and critical character fields into a bounded,
+per-account queued transaction. It acknowledges a correlated request only after
+all required writes and the commit succeed; failure does not advance the copied
+save baselines. Legacy save calls retain their existing behavior.
+
+The deployed FieldServer builds, and focused transaction/protocol tests plus
+real SQL temporary-table tests cover rollback, late statement errors, missing
+rows and invalid transaction state. An active native guest session has acknowledged
+an actual committed save. Manual export/import still requires stopped native
+servers; the separate live paired capture waits for the acknowledged flush and
+then uses the SERIALIZABLE multi-table snapshot.
+
+## Run
+
+### Required distribution and first-run setup
+
+Hosts and joining players use the same OpenRivals build. There is no separate
+server-only or client-only product: every installation must support Solo, Host
+and Join, with the player's own local saves.
+
+The distributable must open on a fresh supported Windows machine without a
+preinstalled Python environment or developer tools. Its first-run **Install /
+Set up** action must:
+
+- Detect and install the required application/native dependencies and prepare a
+  dedicated OpenRivals SQL instance, without reconfiguring unrelated instances.
+  Use verified dependency installers and request Windows administrator approval
+  for privileged changes; ordinary gameplay must not run as administrator.
+- Locate or install the required game assets from an authorized package,
+  validate the client/server build, and generate paths for the actual install
+  location rather than assuming this development machine's folder layout.
+- Prepare clean template databases, initialize profile mappings, generate
+  machine-local credentials, and configure the local runtime and private SQL
+  access. Never ship this machine's databases, accounts, saves, credentials,
+  browser profile or private configuration as another player's installation.
+- Configure the prerequisites for all three modes. Solo remains the default;
+  starting Host is an explicit action with scoped game-network access, not
+  permission to expose SQL or the administrative dashboard.
+- Show observed progress and actionable errors, handle prerequisite reboots,
+  and safely resume or repair an interrupted setup. Reinstall/update/repair must
+  preserve player saves and must never rerun database cleaning against them.
+- Verify installation readiness and matching application, native protocol and
+  save-format versions before allowing multiplayer with another installation.
+
+Release acceptance requires a fresh-machine install followed by Solo and a
+two-PC Host/Join test using the same distributed build, including the portable
+save and crash-recovery requirements above. Development-machine success alone
+is not sufficient.
+
+The source panel now includes guarded **Server & panel > Install / set up**.
+Use **Check setup** first. With the game and servers stopped, setup can request
+Windows approval for its fixed privileged helper, prepare a missing dedicated
+instance, restore/clean only new databases, and configure the local runtime.
+Initialized saves are preserved. Unknown, partial or interrupted database
+restores are refused rather than silently cleaned; failures identify the stage.
+SQL installation uses Microsoft-signed offline media supplied under
+`installers/SQLEXPR_x64_ENU.exe` or an explicit local setup path. No dependency
+download URL is guessed. Setup can request an approved start of a stopped
+dedicated SQL service and reports prerequisite reboots.
+
+A Python-bundled Windows application is now available; game packages and SQL
+media remain external. Actual fresh-Windows/offline-media/UAC acceptance remains
+unverified. Setup does not enable LAN networking. The commands below remain
+development alternatives.
+
+### Development launch
+
+Requires Python 3.11 or newer and Edge/Chrome (or a default web browser).
+
+Double-click `OpenRivals.pyw`, or run from this directory:
+
+```powershell
+python -m openrivals.panel
+```
+
+The panel's HTTP interface binds only to `127.0.0.1:8078`.
+Use **Close panel server** in the sidebar to stop it. Closing only the browser
+window leaves the Python panel and any managed game servers running; reopen the
+address to stop them. Panel shutdown first requests graceful shutdown of its
+owned game servers and refuses to exit if any remain running.
+Exit a managed game client normally before stopping its servers or the panel.
+Launching again reopens the existing dashboard, even if it uses a different
+HTTP port. Only one panel per installation may own the bundled runtime, including
+launches with a different `--data-dir`. Close the running panel before switching
+data directories. The OS releases its ownership lock if the process exits or
+crashes; a stale address record does not block a fresh start. Startup errors are
+reported, not silently ignored.
+
+For browser-based debugging:
+
+```powershell
+python -m openrivals.panel --no-browser --port 8078
+```
+
+The port can be changed if already occupied. Local settings and logs are in
+`data/`; `--data-dir` can select an independent settings directory. Treat this
+directory as private. The isolated browser profile also lives there.
+
+## Current functionality
+
+- Multiple persistent **launcher pilot profiles**, with gear/nation preferences.
+- Explicit **Create game pilot** action: creates a real ACE account/character
+  transactionally using the supplied character-creation procedure, including its
+  starter equipment. Repeating creation for the same profile does not duplicate it.
+- Read-only real inventory for the selected linked pilot, with item names,
+  quantities, equipped slots and enchant counts.
+- Persistent selection of a pilot and local/remote world.
+- Add/edit world addresses, login ports and installation paths.
+- Validated local XP, drop and SPI **rate presets** (0.1-1000).
+- Remote worlds explicitly use host-controlled rates.
+- Managed start/stop of the five bundled local game servers, with asynchronous
+  status, owned-process/port checks and cleanup after failed startup.
+- Experimental original-client launch using the selected pilot's native login,
+  with asynchronous startup status and explicit early-exit reporting.
+- Original-client character loading, local world entry and city movement,
+  confirmed in the running client.
+- Read-only checks for client/server packages, database backups, local IPv4
+  addresses and installed SQL Server engine services.
+- Atomic settings writes, explicit errors and local session-token protection.
+- Guarded asynchronous local setup/repair with explicit Windows approval,
+  observable stages and preservation of initialized databases.
+- Offline portable checkpoint export/import, including durable history, safe
+  account/item ID remapping and interrupted-import recovery.
+
+**This is an early playable local prototype, not a complete offline/co-op release.**
+A profile remains metadata
+until **Create game pilot** succeeds. Creation supports names up to 19 characters;
+new characters start at level 1 in the tutorial with an undecided nation,
+regardless of the profile's nation preference. Select nation in game once
+gameplay is available. Linked saves cannot be deleted from this panel yet.
+Multipliers are saved presets, not applied to the game. Inventory covers
+character equipment/cargo, not account warehouses. Its list and searchable
+gallery show quantities, native item pictures and hover/focus/tap details, with
+combined name/number search and native item-type filtering. Green borders mark
+equipped items in both views; slot positions are shown only in the separate
+loadout section. Pictures are decoded locally from the bundled
+`Res-Tex/item.tex` (loose file first, then `archive.zip`) using Pillow; they are
+never downloaded from an external service. Missing pictures are reported
+explicitly. Install declared dependencies with `python -m pip install "Pillow>=12"`
+when setting up the panel.
+
+Inventory is the last saved SQL snapshot, not live server memory. Refresh after
+a normal game save. Displayed stats come from base item templates and exclude
+enchantments, random modifiers and active buffs; the enchant count is shown
+separately. Live equipping from the dashboard is not implemented yet: it must
+use a validated native-server path, never direct SQL changes behind an online
+character.
+
+Pilot profiles use pictured gear and portrait choices, without duplicate
+gear/gender dropdowns or a separate gender form. Choosing any of the ten portraits
+sets its matching gender and exact native face. Existing profiles without a gender retain the
+original Male default. For linked game characters, SQL remains authoritative:
+the editor changes native `Gender` and the selected matching `PilotFace` together,
+only while the client is closed and the account is offline. The change appears
+on next login; equipment and progression are not modified.
+The native mapping is female `Gender=0`, faces below 100, and male `Gender=1`,
+faces starting at 100 (the original creation screen offers 0-4 and 100-104).
+Earlier panel builds reversed these labels/defaults. No existing save is
+automatically flipped: after updating, exit the game, close/reopen the panel,
+then select and save the desired gender. Same-gender saves preserve a matching
+custom portrait but repair a portrait from the wrong gender group.
+The profile **Edit** button also supports an offline game-character rename and
+gender change. Choose an original client portrait using the pictured buttons:
+female faces 0-4 and male faces 100-104. Choosing a picture saves that exact
+native face, including when gender stays the same. Renames preserve friend-list references instead of using the
+legacy cash rename procedure, which deletes them. Preferred gear/nation fields
+remain launcher preferences; this is not a gear conversion or nation switch.
+Pilot cards and the inventory loadout show saved SPI/XP and currency balances.
+Credits and web points are account-wide; war/racing points are character-wide.
+The edit form can set SPI, credits and mileage to whole numbers from 0 to
+2,000,000,000. Changes are atomic and rejected while the account is online.
+SPI updates only owned cargo money, never bank funds or another account's items.
+Mileage is a separate, persistent local account wallet. The
+[currency wiki](https://aceonline.fandom.com/wiki/Game_Currency) describes mileage
+as a publisher web-shop currency; this native release does not provide that
+Suba Shop or a mileage field. OpenRivals does not relabel web/war/racing points
+or claim local mileage can be spent on the publisher's website.
+SPI counts the native money item in character cargo, with account ownership
+checked, not warehouse money or similarly named items. XP is total saved XP,
+not the amount remaining to the next level. These are SQL snapshots, not live
+in-memory counters.
+
+The dashboard stays on Python plus browser JavaScript. Runtime polling uses a
+lightweight, SQL-free status endpoint and does not rebuild pilot/world editors,
+so unsaved edits and focus survive. Full saved character data refreshes on
+explicit refresh/actions, not on every status tick.
+
+**Live map** shows top-down live NPC/monster positions and a count, with an
+optional selected-pilot marker and hover details. Follow mode resolves the
+character's actual map/channel in FieldServer memory, not its last saved SQL map.
+Manual selection can inspect another loaded map/channel, including empty ones.
+Snapshots refresh every five seconds only while the map page and browser tab
+are visible; multiple tabs share a five-second backend cache. Names are loaded
+once from SQL. Offline pilots, unavailable maps, and stale snapshots are marked
+explicitly rather than reported as zero NPCs. X/Z is shown; altitude and terrain
+artwork are not included. Native positions stay on the loopback monitor
+connection, behind its existing monitor/IP gate and the panel's session token.
+
+Tracking needs the staged, updated FieldServer. When the game/servers are active,
+updates remain staged: exit the game normally, stop local servers, close/reopen
+the dashboard, then start servers to install the verified native pair safely.
+Managed starts also suppress the native startup popup; the dashboard shows real
+startup milestones and map counts, hiding progress when startup completes.
+
+**World tools > Rewards & economy > Mission credit rewards** optionally awards account credits
+equal to 0-1000% of the SPI actually granted by a successfully completed native
+mission. This means SPI money, not skill points. It defaults to disabled;
+100% awards 1 credit per SPI and 1000% awards 10. Fractions round down once per
+completion, after counting actual granted SPI, including random rewards and
+native inventory limits. Existing SPI/XP rewards remain unchanged.
+
+Quest completion/deletion and the bonus commit in the same SQL transaction.
+Duplicate completions and stale quest-start timestamps cannot pay twice;
+repeatable missions can pay again after a new start. Credit overflow above the
+2-billion wallet cap is queued, not discarded, and pays on a later SPI-rewarding
+mission when there is room, even if new bonuses have since been disabled.
+Queued credits are displayed in the inventory loadout. Policy changes affect
+future completions immediately; they do not pay old quests retroactively.
+
+The matching native FieldServer is required. A checksum-verified update in
+`runtime\Server46\Updates` installs automatically on the next managed server
+start, with the original backed up under `data\private\backups`. Never replace
+a running server. After exiting the game normally, close/reopen the dashboard
+to load the new Python backend, then start the local servers. An active game is
+not stopped or restarted automatically. The local native cash-shop adapter
+returns the expected three-column balance response, charges the full purchase
+total under an account lock, and leaves item delivery to FieldServer rather
+than also calling the separate, offline web-shop item injector.
+
+**World tools > Worlds & multipliers > NPC spawning** independently controls ordinary NPC respawn
+speed (0.1-20x) and population (0.1-50x). Sliders include exact numeric entry;
+XP/drop/SPI sliders remain saved presets, not applied game rates.
+Defaults preserve the original behavior.
+Save settings and restart local servers to apply; the current run's settings are
+shown separately. Faster respawn divides ordinary spawn delays; population scales
+ordinary region capacity and matching Field/NPC allocations, subject to the
+native 5,000-index budget (including 200 reserved slots) per map channel.
+Higher multipliers saturate at the scaled allocation ceiling of 4,800 ordinary
+slots rather than expanding that budget, and may reduce server/client performance.
+Upgrading from the 2x version requires restarting the dashboard backend and
+deploying both rebuilt FieldServer and NPCServer while the game/servers are stopped.
+Checksum-verified pairs staged in `runtime/Server46/Updates` are backed up and
+installed on the next managed server start by the updated dashboard.
+Scripted boss/event counts and timers are unchanged. No map files or saved
+characters are rewritten. Both updated native binaries are required; unsupported
+binaries reject non-default tuning rather than silently ignoring it. These
+controls do not apply the separate XP/drop/SPI presets or change Happy Hour.
+
+The rotating **buy-now market** is native-server driven, not a SQL-only stock
+injection. Server-owned BCU/ANI listings use SPI, including native cash-priced
+items converted at the configured SPI rate. Common stock lasts 1-4h, uncommon
+4-12h and valuable stock 12-24h; the hard maximum is 24h. The native worker checks
+stock at startup and once per minute. Reopen the in-game market to see additions;
+existing displayed offers retain their identity and expiry. Native faction
+restrictions remain: neutral/tutorial pilots must choose a nation first.
+Player listings are not replaced. **World tools > Rewards & economy** can show actual stock status.
+Initialization is idempotent and initially disabled on fresh installations.
+Operators can enable it with `Market(Database()).configure(enabled=True,
+stock_per_nation=160, cash_spi_rate=1000)` after `initialize()`; the classes are
+in `openrivals.market` and `openrivals.database`. Disable through
+`configure(enabled=False)` to retire generated stock on the next native tick;
+preserve the migration tables/history. The legacy player-purchase procedure
+is untouched.
+
+OpenOrbit's [`tools/il2cpp`](https://github.com/kaanumay/OpenOrbit/tree/main/tools/il2cpp)
+extracts Unity metadata and protocol layouts, compares client versions and
+supports versioned activation/rollback. ACE's client is native C++/DirectX with
+available source, not Unity IL2CPP, so that machinery is not directly applicable.
+Useful equivalent additions would be client/server compatibility reports,
+versioned native patch profiles with rollback, an item/asset browser, and
+mission/drop-table editors backed by the native data model.
+Play is disabled until gameplay is integrated and verified.
+**Launch client (experimental)** authenticates a real linked pilot and starts
+the bundled original engine in windowed mode. Native authentication has been
+verified, along with original engine process startup. A server log exposed a
+private-address mismatch during the handoff to FieldServer; login now mirrors
+the original client's hostname-resolved IPv4 metadata instead of hard-coding
+loopback. The corrected handshake has been tested against the actual PreServer
+and FieldServer and returns the existing character. The original client now
+loads that character into the local world; city movement has been confirmed.
+Flight, combat, mission completion, equipment progression, persistence across
+full restarts and disconnected-internet operation still need verification.
+
+**Client > Display & resolution** saves Windowed, Fullscreen or Borderless mode
+for the next managed client launch. Windowed and exclusive Fullscreen use the
+selected resolution, including 1920x1080, 2560x1440 and ultrawide presets; the
+monitor must support the requested exclusive mode. Borderless automatically uses
+the primary display's desktop resolution, removes the frame from only the newly
+launched, owned ACE render window, and preserves focus and Z order. It does not
+make the game always-on-top or require replacing the bundled engine. A
+child-process-only Windows DPI compatibility flag keeps desktop-sized borderless
+windows correct on scaled displays. Placement failures are reported explicitly;
+exit any still-open client normally before retrying.
+
+The existing Windowed 1024x768 default is preserved for older settings, including
+resolution-only preferences. Saving settings never restarts, resizes or
+reauthenticates an active game. Only the engine's existing fullscreen and
+resolution arguments change; login credentials and other native options are
+unchanged. Display settings are local launcher preferences, not per-world server
+rules. They are not a widescreen HUD/FOV fix or a draw-distance change. Actual
+in-game rendering at each preset still requires a manual client launch.
+
+If the page says **Dashboard update pending**, exit the game normally, close the
+dashboard and reopen it. Refreshing a page updates its HTML/JavaScript, not the
+already-running Python backend. Controls unavailable in that older backend stay
+disabled with an explanation instead of calling missing auction endpoints and
+showing a generic "Not found" error.
+
+Client startup timeouts report a failure rather than leaving the launcher stuck
+on "starting." A startup worker that has already ended cannot permanently block
+shutdown when no client is running; a still-running owned client remains
+protected and must be exited normally.
+
+**Start local servers** launches PreServer, LogServer, IMServer, FieldServer and
+NPCServer, not the client. A running status means the five owned processes are
+listening, not that gameplay works. Ordinary stop never force-kills a server.
+**Server & panel** shows seven observed startup milestones: isolation/SQL/port
+checks, each of the five owned TCP listeners, and accepted NPC map connections.
+Startup now waits for those map connections before enabling client launch.
+The bar counts completed milestones, not estimated time or a native percentage;
+elapsed time, the current wait, and world/NPC map-loading counts show what is
+happening during longer stages. Only events appended during the current startup
+are counted. Rejected NPC map starts and timeouts are reported as failures.
+Progress closes when startup completes; a failed attempt remains visible in
+**Server & panel**.
+
+The separate FieldServer loading window is created by
+`CIOCP::ShowLoadingProgressbar` in `source/Common/IOCP.cpp`, called from
+`source/Server/GameServer/FieldServer/Main/FieldIOCP.cpp`. The dashboard mirrors
+startup signals from native logs instead of embedding or modifying that Win32
+window. The original window may still appear; suppressing it requires a native
+change and a validated server rebuild.
+
+The process job prevents orphan servers if the panel crashes, but crash cleanup
+is not a substitute for graceful shutdown and could lose unsaved game state.
+
+SQL service enumeration happens at panel startup; restart after installing
+SQL Server. Database readiness and characters are checked live. Remote worlds
+never query the local game database and cannot create/import pilots yet. All
+local world presets currently share the one local database; independent realms
+and save transfer remain future work.
+
+## Supplied files
+
+The original archives remain untouched outside this project. They were extracted
+to:
+
+- `runtime/Server46`: server executables, maps, configs and database backups.
+- `runtime/ACEonline46`: matching client executables and assets.
+- `source/`: clone of <https://github.com/234523413432634/ACE46>.
+
+These directories and generated local data are excluded from project tracking.
+The panel never serves them over HTTP. Package checks confirm file presence,
+not executable trust, archive integrity or compatibility.
+
+Upstream's README requires Visual Studio 2026 and C++ MFC for x86/x64 to compile
+the game. This is separate from running the Python panel.
+
+The baseline x86 FieldServer build has been verified with the ATL/MFC components
+installed. Build its bundled XML-RPC dependency first:
+
+```powershell
+$msbuild = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
+& $msbuild .\source\Server\XmlRpc\xmlrpc.vcxproj /p:Configuration=Release /p:Platform=Win32 /m:2 /nologo
+& $msbuild .\source\Server\GameServer\GameServer.sln "/t:FieldServer;NPCServer" /p:Configuration=R_Evo /p:Platform=Win32 /m:2 /nologo
+```
+
+Server solution platforms use `Win32`, not the client solution's `x86`.
+Generated binaries under `source\Build\Bins` are **not deployed automatically**.
+The supplied runtime starts with V2.0 binaries; NPC tuning requires the rebuilt
+FieldServer/NPCServer pair, and rotating stock requires the rebuilt FieldServer.
+Deploy only while the client and servers are stopped, after checksum-verified
+backups under `data/private/backups`. A rebuilt baseline FieldServer has been
+confirmed for login, world entry, flying and NPC combat. Native startup alone
+does not verify every feature of later gameplay changes.
+
+The x86 native client also builds locally:
+
+```powershell
+& $msbuild .\source\Client\ProjectAtum.sln /t:Build /p:Configuration=R_Evo /p:Platform=x86 /m:2 /nologo
+```
+
+The solution builds its bundled DirectShow `baseclasses` dependency before
+linking the engine. Its output is `source\Build\Client\Engine.atm`, not the
+installed `runtime\ACEonline46\Engine.atm`; client builds are **not deployed
+automatically**. The rebuilt candidate suppresses mouse flight steering while
+either Alt key is held and clears accumulated pitch/yaw smoothing. It leaves
+keyboard movement, scripted motion and existing input locks unchanged. This
+corrects the source's missing Alt check independently of its mouse-message-based
+menu lock. The candidate still needs in-game validation before installation;
+the currently running game is unchanged. Widescreen HUD/FOV and draw-distance
+changes are not included in this input fix.
+
+## Local database
+
+This workspace has a dedicated **SQL Server 2022 Express / OPENRIVALS** instance,
+installed with approval. The panel uses Windows authentication over shared
+memory. The legacy game binaries require SQL authentication over TCP, so the
+instance also accepts TCP exclusively on `127.0.0.1:14333`. Named pipes and SQL
+Browser remain disabled. A dedicated game login has database reader/writer and
+EXECUTE permissions on the main/account databases, not SQL server admin roles.
+No public firewall opening has been configured.
+
+The service has **Manual** startup. After a reboot, start **SQL Server
+(OPENRIVALS)** in Windows Services with administrator approval before using game
+pilots. The panel does not elevate itself or silently start services.
+
+The three supplied backups were restored into this dedicated instance. Their
+old accounts, characters, inventories and other non-template records were
+removed from the restored copies; original backups were not modified. The
+`ti_` template data, schema and stored procedures were retained. Database
+extended properties mark these clean seeds; the panel rejects unprepared
+databases. An `OpenRivalsPilot` table maps launcher profiles to real characters.
+Do not delete `data/settings.json`: its profile IDs link to those saves.
+
+The bridge uses Windows PowerShell and .NET SqlClient, with typed parameters
+and no SQL passwords on command lines. Only fixed internal SQL is supported;
+there is no arbitrary-query HTTP endpoint. Newly generated account credentials
+stay in SQL and are read internally for native client login; they are never
+included in panel responses or logs. The original engine requires its native
+credential on its process command line, so local process-inspection tools may
+see it while the game runs.
+
+Database preparation is an explicit, guarded administrative operation:
+
+```powershell
+python -m openrivals.prepare_database
+```
+
+By default this only inspects the packaged backup headers. Restore refuses to
+overwrite databases; cleaning requires restricted-user, unmarked restored
+databases. **Do not rerun preparation against game saves.** This machine is
+already prepared. Profile-mapping initialization is idempotent:
+
+```powershell
+python -c "from openrivals.database import Database; Database().initialize()"
+```
+
+The installed engine is the initial SQL Server 2022 release. Apply Microsoft
+updates before any future network exposure. The existing isolation is deliberate.
+
+## Managed local runtime
+
+This machine's runtime has been prepared with approval. The supplied binaries
+bind game sockets to wildcard IPv4 addresses, so program-specific inbound and
+outbound firewall blocks restrict the five executables to loopback traffic.
+Startup verifies these rules and SQL listener isolation; do not remove them to
+make multiplayer work. Host/Join uses a separate pinned-TLS listener instead;
+native game connections still terminate on loopback.
+
+On another installation, first inspect the administrative setup script, then
+run it from an elevated Windows PowerShell with explicit administrator approval:
+
+```powershell
+.\openrivals\setup_local_runtime.ps1 -ProjectRoot "C:\ACE Online\OpenRivals" -Mode Apply
+```
+
+For experimental client launch, include `-Client` to isolate both engine
+variants and the updater too. An already prepared installation can add those
+firewall rules without changing or restarting SQL:
+
+```powershell
+.\openrivals\setup_local_runtime.ps1 -ProjectRoot "C:\ACE Online\OpenRivals" -Mode Apply -Client -FirewallOnly
+```
+
+Both apply modes require administrator approval and stopped game servers.
+Use `-Mode Check -Client` for a read-only isolation check.
+
+It changes only the dedicated SQL instance's networking/authentication, restarts
+that service, protects private configuration and installs the game firewall
+blocks. The panel never elevates itself. Once the dedicated databases are
+prepared, finish configuration from a normal terminal with all game servers
+stopped:
+
+```powershell
+python -m openrivals.prepare_runtime
+```
+
+Preparation keeps private credentials, original game configs and the original
+SQL registry snapshot under `data/private/`. Do not publish these files or the
+live global config. Native credential encoding is only obfuscation.
+
+The private server/map identity uses `127.0.0.2` because the native IOCP code
+treats exactly `127.0.0.1` as hostname auto-detection. Public/client addressing and
+SQL remain `127.0.0.1`. FieldServer's NPC allowlist uses the native prefix
+`127.0.0.`: TCP connections arrive from `.1`, while its configured UDP map peer
+is `.2`. Allowing only `.1` rejects NPC map startup packets and leaves the world
+without spawned enemies. This prefix allows only host-loopback addresses, not
+LAN clients or independent realms.
+For installations prepared before this fix, exit the game, stop the servers,
+rerun `python -m openrivals.prepare_runtime`, and then start the servers again.
+Restarting alone does not rewrite an existing configuration. Verify the fresh
+FieldServer log contains `UDP Socket ready for NPC Server` for all 205 maps,
+including `MapIndex(3302)` (Stones Ruin), and no rejected
+`T_FN_MAPPROJECT_START` messages. These handshakes have been verified against the
+bundled runtime, and an in-game check confirmed visible, attackable enemies in
+Stones Ruin. Enemy kills, rewards and mission progression remain unverified.
+
+Preparation also adds a missing faction initializer and missing faction rows,
+and seeds the six-step, 42-day war schedule only if its table is empty. Existing
+schedule/progress is not overwritten. An expired schedule after a long offline
+period may need explicit maintenance. The supplied declaration script drops a
+table and must not be blindly executed against saves.
+
+Use **Server & panel > Start local servers** and **Stop local servers**.
+Only the bundled local installation at `127.0.0.1:15100` can be started. Remote
+world selection cannot start or stop someone else's server. Stop always targets
+only this panel's own processes, even if a remote preset is selected.
+
+Native logs still contain package/template and auxiliary-service warnings.
+Startup does not establish mission, combat or progression correctness. Arena
+services are not part of this five-process milestone.
+
+## Remaining game integration
+
+Before enabling the normal Play control and calling this a complete release:
+
+1. Verify flying/navigation, combat, missions, equipment and
+   progression; repair required world state based on observed failures.
+2. Verify saves survive complete client/server restarts, including a test with
+   internet disconnected.
+3. Apply supported rate controls and validate their actual in-game effects.
+4. Verify the implemented Host/Join flow on two PCs, including real play,
+   automatic local replication and both-side interruption recovery.
+
+Portable pilots for trusted co-op now have a versioned character/item/quest
+format, host-side import/export, ID remapping and automatic checkpoint recovery.
+Distributed-build and two-PC release acceptance remain outstanding.
+Do not copy entire databases between unrelated worlds.
+
+### Future implementation: market price editor
+
+- [ ] Add dashboard controls for server-owned market pricing.
+- [ ] Support a global price multiplier and category-specific multipliers.
+- [ ] Allow individual item-price overrides.
+- [ ] Expose the cash-to-SPI conversion rate (currently 1 cash unit = 1,000 SPI).
+- [ ] Clearly indicate that pricing changes affect newly generated listings;
+      preserve existing offers and never modify player-owned listing prices.
+
+### Destruction Auction House
+
+**World tools > Rewards & economy** has a separate editor for the native destroyed-equipment bidding
+auction. It is not the fixed-price market. Controls include enabling auctions,
+start interval, duration, destroying pilot's minimum level, weapon/armor and
+engine/radar/permanent-accessory enchant thresholds, selection percentage,
+starting SPI, required bidding chips, claim window, and a startup/resume round.
+Changes require stopped local servers, no connected pilots and no unexpired
+auction round. Previous policies are recorded in SQL.
+
+Defaults follow the modern three-hour description on the
+[wiki](https://aceonline.fandom.com/wiki/Destruction_Auction_House): level 100,
+13 enchants for weapons/armor, 3 for support equipment, 50% selection, 100,000 SPI,
+and 24 hours to claim. The wiki also describes older weekly and 10-enchant
+variants; thresholds are configurable rather than treated as universal.
+The optional startup round starts on the first native minute tick; later rounds
+use local-clock intervals. Selection rounds down, so choose 100% for very small
+offline pools.
+
+No player equipment is destroyed or invented by opening the dashboard.
+The auction remains empty until qualifying equipment actually breaks during an
+upgrade. Artificial server-supplied auction lots remain a separate future option,
+not silently mixed into authentic destroyed-player stock.
+
+The matching native update fixes intake/selection, bidding persistence, round
+completion, multi-item winner lookup and one-time claims. Claimed items retain
+their original UID, enchantments and stored metadata; SPI is paid at collection,
+not bidding. Claim deadlines retain the rules of their original round. The
+dashboard reports pending, active and claimable lots. Deploy the staged native
+update on the next stopped-server start; an already running game is not updated.
+Claim windows are restricted to 1-24 hours to preserve compatibility with the
+original client's claim-expiry checks. Its countdown is adjusted to the saved
+round's actual deadline without changing the original client or network format.
+
+### Dashboard expansion references
+
+The supplied screenshots in `C:\ACE Online\References` guide the dashboard
+layout and management workflow, adapted to ACE rather than copying DarkOrbit
+mechanics or artwork. The current navigation groups existing features into:
+
+| Section | Contents |
+| --- | --- |
+| Play | Client launch, active pilot artwork and selected-world shortcuts |
+| Pilots & saves | Pilots/profiles and equipment/inventory subpages |
+| World tools | Worlds/multipliers, live map and rewards/economy subpages |
+| Client | Display mode and resolution for the next launch |
+| Server & panel | Server start/stop, transient startup progress, processes and diagnostics |
+
+The active pilot/world selectors remain above every page; native ACE gear and
+portrait pictures provide the save context. Sidebar telemetry follows actual
+panel, server and client states. Runtime polling preserves unsaved editor
+values. Existing page links still work, including `#map` and `#inventory`;
+`#display` and `#economy` open the newly separated sections. Refresh the browser
+to load this frontend-only layout update; native servers do not need restarting.
+
+Remote joining, portable-save import/export, calendar and additional editors
+are not exposed as working features. Planned editor and SQL-backed controls:
+
+- [ ] **Pilot and loadout editor:** native portraits, saved currencies/XP/stats,
+      pictured equipment slots, item tooltips, and compatible equip/unequip.
+      Keep actual gear conversion separate from launcher gear preferences.
+- [ ] **Item catalogue:** searchable native pictures, category/gear/level filters,
+      quantities, and validated grants through the native reward/admin path.
+- [ ] **Item editor:** distinguish owned-item enchantments/prefixes/suffixes from
+      global item templates. Validate native limits and client compatibility.
+- [ ] **Economy:** NPC-shop prices, native cash-shop prices, generated market
+      stock and future-listing price policy, mission rewards, and real rate controls.
+- [ ] **NPC/world editor:** NPC health/damage/rewards, per-map populations,
+      respawn regions/timers, and map/warp previews. Some definitions live in map
+      and configuration files, not SQL; do not present them as SQL-only switches.
+- [ ] **Missions:** rewards, requirements and availability using the native quest
+      configuration, not by changing a pilot's SQL quest-completion flags.
+- [ ] **Events/calendar:** Happy Hour rates, event periods, scheduled sessions,
+      seasonal switches, and clear current/upcoming state.
+- [ ] **Saves:** per-pilot snapshots, backups, restore, validated import/export,
+      and isolated custom-world presets while retaining an untouched baseline.
+- [ ] **Friends:** host/join settings, explicit addresses/ports and access controls;
+      keep SQL private and preserve the current loopback default.
+
+Editable settings need typed allowlisted forms, searchable human-readable
+labels, validation, original-versus-draft comparison, Save/Cancel, and recoverable
+backups/auditing. Show whether each setting is live, requires server restart,
+or also requires matching client data. SQL is the authoritative persistence
+layer, not a license to change cached game data behind online players.
+These are planned controls, not claims that the corresponding editors exist.
+
+Do not publish upstream source/assets or bundled database contents without
+establishing redistribution rights. A public GitHub repository is not proof of
+permission.
+
+## Validate
+
+```powershell
+python -m unittest discover -s tests -v
+node --check openrivals\ui\app.js
+```
+
+Tests use temporary settings and a loopback HTTP server. They do not execute ACE
+binaries, install software, restore databases or change game configuration.
+The SQL integration test is opt-in. It creates temporary test pilots in the
+dedicated clean instance, verifies starter inventory, idempotence, ownership
+filtering and transaction rollback, then deletes only those test pilots:
+
+```powershell
+$env:OPENRIVALS_TEST_SQL = "1"
+python -m unittest discover -s tests -p test_database.py -v
+Remove-Item Env:\OPENRIVALS_TEST_SQL
+```
+
+`--data-dir` isolates launcher settings, **not SQL**. Do not use the integration
+test against a different installation or an actively running game server.

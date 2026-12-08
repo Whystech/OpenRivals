@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="panel-token" content="__PANEL_TOKEN__">
+  <title>OpenRivals</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="icon-pilot" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3"/></symbol>
+    <symbol id="icon-world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+    <symbol id="icon-client" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M7 21h10"/></symbol>
+    <symbol id="icon-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M12 6.5h5M12 17.5h5"/></symbol>
+  </defs></svg>
+  <aside class="sidebar">
+    <a class="brand" href="#play"><span class="brand-mark">OR</span><span>OPENRIVALS<small>YOUR PILOT. YOUR UNIVERSE.</small></span></a>
+    <div class="nav-label">YOUR COMMAND CENTER</div>
+    <nav id="main-navigation" aria-label="Main navigation">
+      <a href="#play" data-group="play"><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Play</a>
+      <a href="#pilots" data-group="saves"><svg class="icon" aria-hidden="true"><use href="#icon-pilot"/></svg> Pilots &amp; saves <span id="pilot-count" class="nav-count">0</span></a>
+      <a href="#worlds" data-group="world"><svg class="icon" aria-hidden="true"><use href="#icon-world"/></svg> World tools</a>
+      <a href="#display" data-group="client"><svg class="icon" aria-hidden="true"><use href="#icon-client"/></svg> Client</a>
+      <a href="#setup" data-group="server"><svg class="icon" aria-hidden="true"><use href="#icon-server"/></svg> Server &amp; panel</a>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="nav-label">TELEMETRY</div>
+      <dl class="telemetry" aria-label="Runtime telemetry">
+        <dt>Panel</dt><dd id="telemetry-panel">Connecting</dd>
+        <dt>Game server</dt><dd id="telemetry-server">Checking</dd>
+        <dt>Client</dt><dd id="telemetry-client">Checking</dd>
+      </dl>
+      <p>EP4.6 / V2.0 foundation<br>Local-first. One toolkit.</p>
+      <button id="shutdown" class="quiet">Close panel server</button>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <div class="breadcrumb">// OPENRIVALS <span>/</span> <span id="page-label">PLAY</span></div>
+      <a href="#setup" id="runtime-indicator" class="status pending">CHECKING RUNTIME</a>
+    </header>
+    <div id="error" role="alert" hidden></div>
+    <div class="workspace-context" aria-label="Active pilot and world">
+      <div class="context-choice">
+        <div id="context-pilot-art" class="pilot-art context-art" data-pilot-art="" aria-hidden="true"></div>
+        <div><label for="pilot-select">Active pilot</label><select id="pilot-select"><option value="">Choose a profile</option></select><p id="pilot-summary" class="summary"></p></div>
+      </div>
+      <div class="context-choice">
+        <svg class="icon context-world-icon" aria-hidden="true"><use href="#icon-world"/></svg>
+        <div><label for="world-select">Selected world</label><select id="world-select"></select><p id="world-summary" class="summary"></p></div>
+      </div>
+    </div>
+    <nav class="section-tabs" data-section-group="saves" aria-label="Pilot and save sections" hidden>
+      <a href="#pilots" data-page="pilots">Pilots &amp; profiles</a><a href="#inventory" data-page="inventory">Equipment &amp; inventory</a>
+    </nav>
+    <nav class="section-tabs" data-section-group="world" aria-label="World tool sections" hidden>
+      <a href="#worlds" data-page="worlds">Worlds &amp; multipliers</a><a href="#map" data-page="map">Live map</a><a href="#economy" data-page="economy">Rewards &amp; economy</a>
+    </nav>
+    <section id="page-play" class="page">
+      <div class="hero">
+        <div class="eyebrow">ACE ONLINE, ON YOUR TERMS</div>
+        <h1>Your next flight.</h1>
+        <p>Your pilot, your world. Everything you need to get back into the skies.</p>
+        <div class="orbit-art" aria-hidden="true"><div class="orbit one"></div><div class="orbit two"></div><div class="planet"></div><div class="ship"></div></div>
+      </div>
+      <article class="launch-bar card">
+        <div><div class="eyebrow">FLIGHT DECK</div><h2 id="active-pilot-name">Choose your pilot</h2><p id="launch-reason">Checking local installation...</p><p id="client-message" class="hint" role="status">Reading client status...</p></div>
+        <button id="launch-client" class="primary launch-action" disabled><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Launch client</button>
+      </article>
+      <article class="card portable-controls" id="multiplayer-card">
+        <div class="toolbar"><h2>Play together - your save travels with you</h2><span id="multiplayer-mode" class="status pending">SOLO</span></div>
+        <p id="multiplayer-status" class="hint" role="status">Checking automatic checkpoint support...</p>
+        <div class="multiplayer-columns">
+          <div>
+            <label for="host-address">Host on this LAN address</label><select id="host-address"></select>
+            <label class="inline-check"><input id="approve-peer" type="checkbox"> Approve Windows permission for the encrypted private-LAN peer port.</label>
+            <button id="host-world" class="secondary" disabled>Host this world</button>
+            <button id="stop-hosting" class="quiet" disabled>Stop hosting</button>
+            <details><summary>Invitation for your friends (keep private)</summary><textarea id="host-invitation" rows="5" readonly aria-label="Host invitation"></textarea></details>
+          </div>
+          <div>
+            <label for="join-invitation">Invitation from your host</label><textarea id="join-invitation" rows="5" maxlength="2048" placeholder="Paste the private host invitation"></textarea>
+            <button id="join-world" class="primary" disabled>Join with my local pilot</button>
+            <p class="hint">Joining checkpoints your local pilot first, then uploads it to a fresh host-side session. Newer solo progress wins. SQL and the dashboard stay private; game traffic uses the encrypted peer channel.</p>
+          </div>
+        </div>
+        <div class="quick-links">
+          <button id="sync-away" class="secondary" disabled>Checkpoint now</button>
+          <button id="resume-away" class="secondary" disabled>Recover connection</button>
+          <button id="leave-away" class="secondary" disabled>Return to solo</button>
+          <button id="recover-away" class="quiet" disabled>Host unavailable: use last local checkpoint</button>
+        </div>
+        <p class="hint">Automatic local checkpoints run every four minutes while in the host world. Closing the game normally returns the received save to solo automatically. A crash can lose progress since the last acknowledged checkpoint; a red/overdue status means synchronization is not healthy. Exit the game before recovery. Guest names on a host receive a session suffix; your own pilot name is restored at home.</p>
+      </article>
+      <div class="launch-grid">
+        <article class="card pilot-showcase">
+          <div id="play-pilot-art" class="pilot-art showcase-art" data-pilot-art="" aria-hidden="true"></div>
+          <div><div class="eyebrow">YOUR PILOT</div><h2 id="play-pilot-name">No pilot selected</h2><p id="play-pilot-detail" class="muted"></p><a class="text-link" href="#pilots">Open pilot editor &rarr;</a><a class="text-link" href="#inventory">View equipment &rarr;</a></div>
+        </article>
+        <article class="card">
+          <div class="section-title"><h2 id="play-world-name">Your world</h2><span id="world-kind">LOCAL WORLD</span></div>
+          <p id="play-npc-summary" class="muted">Reading runtime...</p>
+          <div class="quick-links"><a class="secondary" href="#setup">Server controls</a><a class="secondary" href="#map">Live map</a><a class="text-link" href="#display">Client display &rarr;</a></div>
+        </article>
+      </div>
+      <div class="notice"><strong>Your local pilot is authoritative.</strong> Use the paired Host/Join controls for automatic save transfer. Never copy a host's database over your own installation. Keep the panel open while playing remotely.</div>
+    </section>
+    <section id="page-pilots" class="page" hidden>
+      <div class="eyebrow">PILOTS &amp; SAVES</div><h1>Your hangar.</h1>
+      <p class="intro">Choose a pilot, edit its portrait and offline balances, or inspect its equipment. One identity for your local adventure.</p>
+      <div class="notice">Launcher profiles and real SQL game saves are shown separately below. New game pilots start in the tutorial. File transfers below require the client and servers stopped. Play's Host/Join controls handle automatic remote checkpoints and return to solo.</div>
+      <article class="card portable-controls">
+        <div class="toolbar"><h2>Portable pilot checkpoints</h2><button id="export-save" class="secondary" disabled>Checkpoint &amp; export selected pilot</button></div>
+        <p id="portable-status" class="hint" role="status">Checking portable-save support...</p>
+        <form id="import-save-form">
+          <label for="import-save-file">Import an OpenRivals checkpoint</label>
+          <input id="import-save-file" type="file" accept=".json,application/json" required disabled>
+          <button id="import-save" class="secondary" type="submit" disabled>Import checkpoint</button>
+        </form>
+        <div id="import-recovery" hidden>
+          <p class="hint">An interrupted import needs recovery. Committed SQL imports must finish publishing their local checkpoint; only uncommitted imports can be cancelled.</p>
+          <button id="resume-import" class="primary" disabled>Resume import</button>
+          <button id="cancel-import" class="secondary" disabled>Cancel uncommitted import</button>
+        </div>
+        <details class="advanced-settings"><summary>Transfer boundaries</summary><p class="hint">Includes character, inventory/warehouse, item children, skills, quests, collections, quick slots, balances and mission-credit records. Market/auction records and unclaimed cash-store items block transfer. Guild/party identities are cleared; mail and other host social state do not travel. Schema/collation or timezone mismatches are rejected rather than silently converted. File import/export is separate from Play's automatic Host/Join lifecycle. Moving PCs also requires the private multiplayer ownership key to reconnect the same pilot to an existing host.</p></details>
+      </article>
+      <div class="editor-grid">
+        <div><div id="pilot-list" class="stack"></div></div>
+        <div class="stack">
+        <form id="pilot-form" class="card">
+          <h2 id="pilot-form-title">Create a profile</h2>
+          <input type="hidden" name="id">
+          <label for="pilot-name">Pilot name</label><input id="pilot-name" name="name" maxlength="20" pattern="[A-Za-z0-9_\-]+" required placeholder="e.g. Maverick">
+          <label>Preferred gear</label><input id="pilot-gear" name="gear" type="hidden" value="I-Gear">
+          <div id="gear-pictures" class="picture-choices gear-choices" role="group" aria-label="Gear class pictures"></div>
+          <label for="pilot-faction">Preferred nation</label><select id="pilot-faction" name="faction"><option>Undecided</option><option>BCU</option><option>ANI</option></select>
+          <label>Pilot portrait (sets gender)</label><input id="pilot-gender" name="gender" type="hidden" value="Male">
+          <input id="pilot-face" type="hidden" name="pilot_face" value="100">
+          <div id="portrait-pictures" class="picture-choices portrait-choices" role="group" aria-label="Pilot portraits"></div>
+          <p id="pilot-picture-status" class="hint" role="status">Edit a pilot to load its native pictures.</p>
+          <fieldset id="pilot-wallet" hidden disabled>
+            <legend>Saved balances</legend>
+            <label for="pilot-spi">SPI</label><input id="pilot-spi" name="spi" type="number" min="0" max="2000000000" step="1" required>
+            <label for="pilot-cash">Credits</label><input id="pilot-cash" name="cash" type="number" min="0" max="2000000000" step="1" required>
+            <label for="pilot-mileage">Mileage points</label><input id="pilot-mileage" name="mileage" type="number" min="0" max="2000000000" step="1" required>
+            <p class="hint">Offline saves only. Credits and mileage belong to the account; SPI belongs to this pilot. Mileage is a separate local wallet, not web points or war points. The publisher's web-only Suba Shop is not included.</p>
+          </fieldset>
+          <p class="hint">Existing game pilots: name and gender apply on next login; exit the game first. Preferred gear/nation remain launcher preferences, not gear conversions or nation changes.</p>
+          <button id="save-pilot" class="primary" type="submit">Create profile</button>
+          <button id="new-pilot" class="quiet" type="button" hidden>Cancel / new profile</button>
+        </form>
+        </div>
+      </div>
+    </section>
+    <section id="page-worlds" class="page" hidden>
+      <div class="eyebrow">WORLD TOOLS</div><h1>Worlds &amp; multipliers.</h1>
+      <p class="intro">An offline home world, or a destination hosted by a friend. Remote hosts control their own rates.</p>
+      <div class="editor-grid">
+        <div><div id="world-list" class="stack"></div><button id="new-world" class="secondary">+ Add a world</button></div>
+        <form id="world-form" class="card">
+          <h2 id="world-form-title">World settings</h2>
+          <input type="hidden" name="id">
+          <label for="world-name">World name</label><input id="world-name" name="name" maxlength="80" required>
+          <label for="world-type">World type</label><select id="world-type" name="kind"><option value="local">Local / offline</option><option value="remote">Remote / friend</option></select>
+          <div class="input-pair">
+            <div><label for="world-host">Server address</label><input id="world-host" name="host" required placeholder="192.168.1.100"></div>
+            <div><label for="world-port">Login port</label><input id="world-port" name="port" type="number" min="1" max="65535" required></div>
+          </div>
+          <p class="hint">The managed offline runtime uses 127.0.0.1:15100. Saving a world preset does not reconfigure the bundled servers or create a separate realm.</p>
+          <details class="advanced-settings"><summary>Installation paths</summary>
+            <label for="client-path">Client folder</label><input id="client-path" name="client_path" required>
+            <label for="server-path">Server folder</label><input id="server-path" name="server_path" required>
+          </details>
+          <fieldset id="rates-fields">
+            <legend>Local rate preset</legend>
+            <p class="hint">Saved only. Game-rate integration is not implemented yet.</p>
+            <div class="rate-inputs">
+              <div><label for="rate-xp">Experience &times;</label><input id="rate-xp-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-xp" aria-label="Experience multiplier"><input id="rate-xp" name="experience" type="number" min="0.1" max="1000" step="any" required></div>
+              <div><label for="rate-drops">Drops &times;</label><input id="rate-drops-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-drops" aria-label="Drops multiplier"><input id="rate-drops" name="drops" type="number" min="0.1" max="1000" step="any" required></div>
+              <div><label for="rate-spi">SPI &times;</label><input id="rate-spi-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-spi" aria-label="SPI multiplier"><input id="rate-spi" name="spi" type="number" min="0.1" max="1000" step="any" required></div>
+            </div>
+          </fieldset>
+          <fieldset id="npc-fields">
+            <legend>NPC spawning</legend>
+            <div class="rate-inputs">
+              <div><label for="npc-respawn">Respawn speed &times;</label><input id="npc-respawn-slider" type="range" min="0.1" max="20" step="0.1" value="1" data-multiplier="npc-respawn" aria-label="NPC respawn speed multiplier"><input id="npc-respawn" name="respawn_speed" type="number" min="0.1" max="20" step="any" value="1" required></div>
+              <div><label for="npc-population">Population &times;</label><input id="npc-population-slider" type="range" min="0.1" max="50" step="0.1" value="1" data-multiplier="npc-population" aria-label="NPC population multiplier"><input id="npc-population" name="population" type="number" min="0.1" max="50" step="any" value="1" required></div>
+            </div>
+            <p class="hint">Ordinary NPCs only; scripted boss/event counts and timers are unchanged. 2&times; speed halves the wait; 2&times; population doubles regular spawn-region capacity, subject to the native per-map index budget. Save, then restart local servers to apply. These settings are independent of XP/drop/SPI rates and do not modify saves or map files.</p>
+            <p class="hint">Population supports up to 50&times;, but saturates at the per-map allocation limit (4,800 ordinary slots plus 200 spare). Higher settings may reduce performance. Drag a slider or enter an exact multiplier below it.</p>
+            <p id="npc-update-status" class="hint" role="status" hidden></p>
+            <p id="npc-applied" class="hint" role="status"></p>
+          </fieldset>
+          <p id="remote-rates" class="hint" hidden>Rates are controlled by this world's host. Joining and save transfer are not connected yet.</p>
+          <button class="primary" type="submit">Save world settings</button>
+        </form>
+      </div>
+    </section>
+    <section id="page-economy" class="page" hidden>
+      <div class="eyebrow">WORLD TOOLS</div><h1>Rewards &amp; economy.</h1>
+      <p class="intro">Mission bonuses, native auctions and buy-now market stock for the selected local world. Your pilot's balances are edited under Pilots &amp; saves.</p>
+      <div class="economy-grid">
+      <article class="card">
+        <form id="mission-credit-form">
+          <div class="toolbar"><h2>Mission credit rewards</h2><button id="refresh-mission-credits" class="secondary" type="button">Refresh</button></div>
+          <label for="mission-credit-enabled">Award credits for completed missions</label>
+          <input id="mission-credit-enabled" name="enabled" type="checkbox">
+          <label for="mission-credit-percent">Percentage of SPI actually rewarded (0-1000%)</label>
+          <input id="mission-credit-percent" name="percentage" type="number" min="0" max="1000" step="1" value="100" required>
+          <p class="hint">100% gives 1 credit per SPI rewarded; 1000% gives 10. Fractions round down once per mission. Disabled by default; no retroactive awards, and no changes to SPI or XP rewards. This is SPI money, not skill points. Account balances above the 2-billion wallet cap remain queued, then pay on a later SPI-rewarding mission when there is room.</p>
+          <p id="mission-credit-status" class="hint" role="status">Refresh to load this local server's policy.</p>
+          <button id="save-mission-credits" class="primary" type="submit" disabled>Save mission rewards</button>
+        </form>
+      </article>
+      <article class="card">
+        <form id="destruction-auction-form">
+          <div class="toolbar"><h2>Destruction Auction House</h2><button id="refresh-destruction-auction" class="secondary" type="button">Refresh auction</button></div>
+          <p class="hint">Native bidding for gear destroyed by failed upgrades, separate from the buy-now market. No artificial stock is added. An empty pool is normal until eligible equipment is destroyed.</p>
+          <label for="auction-enabled">Enable destruction auctions</label><input id="auction-enabled" data-auction="enabled" type="checkbox">
+          <div class="columns">
+            <div><label for="auction-interval">Start interval (local server clock)</label><select id="auction-interval" data-auction="interval_hours"><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option><option>12</option><option>24</option></select></div>
+            <div><label for="auction-duration">Duration (minutes)</label><input id="auction-duration" data-auction="duration_minutes" type="number" min="1" max="1440" step="1" required></div>
+            <div><label for="auction-level">Destroying pilot's minimum level</label><input id="auction-level" data-auction="minimum_level" type="number" min="1" max="255" step="1" required></div>
+            <div><label for="auction-equipment">Weapon / armor minimum enchants</label><input id="auction-equipment" data-auction="equipment_enchant" type="number" min="0" max="40" step="1" required></div>
+            <div><label for="auction-support">Engine / radar / accessory minimum enchants</label><input id="auction-support" data-auction="support_enchant" type="number" min="0" max="40" step="1" required></div>
+            <div><label for="auction-selection">Eligible pool offered per round (%)</label><input id="auction-selection" data-auction="selection_percent" type="number" min="0" max="100" step="1" required></div>
+            <div><label for="auction-price">Starting price (SPI)</label><input id="auction-price" data-auction="starting_price" type="number" min="1" max="2000000000" step="1" required></div>
+            <div><label for="auction-claim">Winner claim window (hours, 1-24)</label><input id="auction-claim" data-auction="claim_hours" type="number" min="1" max="24" step="1" required></div>
+          </div>
+          <label for="auction-chip">Require a native bidding chip</label><input id="auction-chip" data-auction="require_chip" type="checkbox">
+          <label for="auction-boot">Start or resume an auction on server startup</label><input id="auction-boot" data-auction="start_on_boot" type="checkbox">
+          <p class="hint">SPI is charged only when the winner claims the item. Bids must exceed the current price and fit the bidder's balance. Selection rounds down: 50% of one eligible item offers none; choose 100% for small offline pools. Changing rules requires stopped servers, no connected pilots and no still-open round. Existing claims retain their original deadline.</p>
+          <p id="destruction-auction-status" class="hint" role="status">Refresh to inspect saved rules and native auction stock.</p>
+          <button id="save-destruction-auction" class="primary" type="submit" disabled>Save auction rules</button>
+        </form>
+      </article>
+      <article class="card">
+        <div class="toolbar"><h2>Local buy-now market</h2><button id="refresh-market" class="secondary">Refresh market status</button></div>
+        <p id="market-status" class="hint" role="status">Refresh to inspect native stock and rotation settings.</p>
+        <p class="hint">Server-owned listings use SPI. Common items last 1-4 hours, uncommon 4-12 hours and valuable items 12-24 hours; no generated listing exceeds 24 hours. Native servers restock automatically each minute. Reopen the in-game market to see new stock. Player listings are preserved. The game's nation restriction still applies: choose BCU or ANI in game first.</p>
+      </article>
+      </div>
+    </section>
+    <section id="page-map" class="page" hidden>
+      <div class="eyebrow">WORLD TOOLS / READ-ONLY TRACKING</div><h1>Live map.</h1>
+      <p class="intro">Server-side NPC positions, sampled every five seconds while this page is visible. No repeated SQL position queries.</p>
+      <article class="card">
+        <div class="toolbar"><h2 id="map-title">Selected pilot's map</h2><button id="refresh-map" class="secondary" type="button">Refresh map</button></div>
+        <div class="map-controls">
+          <label class="inline-check"><input id="map-follow" type="checkbox" checked> Follow selected pilot</label>
+          <label class="inline-check"><input id="map-auto" type="checkbox" checked> Update every 5 seconds</label>
+          <div><label for="map-id">Map</label><select id="map-id" disabled><option value="">Loading map names...</option></select></div>
+          <div><label for="map-channel">Internal channel</label><input id="map-channel" type="number" min="0" max="65534" step="1" value="0" disabled></div>
+        </div>
+        <p id="map-status" class="hint" role="status">Open this page to load live tracking.</p>
+        <div class="map-summary"><strong id="map-count">NPC count: unavailable</strong><span>Red: NPCs / monsters</span><span class="map-pilot-key">Cyan: selected pilot</span></div>
+        <div class="map-viewport">
+          <canvas id="world-map" width="1000" height="700" aria-label="Top-down live monster map"></canvas>
+          <div id="map-tooltip" class="map-tooltip" hidden></div>
+        </div>
+        <p class="hint">Top-down X/Z coordinates; altitude is not shown. Hover a dot for its monster name, type, runtime index and position. Counts are live entities, not spawn capacity. Manual mode can inspect another map/channel; the pilot marker is shown only when the selected pilot is there.</p>
+      </article>
+    </section>
+    <section id="page-inventory" class="page" hidden>
+      <div class="eyebrow">PILOTS &amp; SAVES / LOADOUT</div><h1>Equipment &amp; inventory</h1>
+      <article id="inventory-empty" class="card empty-state">
+        <div class="empty-icon">[ / ]</div><h2>Loading inventory...</h2>
+        <p id="inventory-message" role="status">Select a pilot with a real game character to view its equipment and cargo.</p>      </article>
+      <div id="inventory-content" hidden>
+        <div class="toolbar"><h2 id="inventory-title"></h2><button id="refresh-inventory" class="secondary">Refresh inventory</button></div>
+        <p class="hint">Last saved database snapshot, not live server memory. Refresh after a normal game save. Base item stats exclude enchantments, random modifiers and active buffs. Live equipping is not connected yet.</p>
+        <div class="inventory-layout">
+          <aside class="card pilot-inventory">
+            <div class="eyebrow">YOUR LOADOUT</div>
+            <div id="inventory-pilot"></div>
+            <p class="hint">Hover, focus or tap an item to inspect it.</p>
+          </aside>
+          <div class="stack">
+            <article class="card">
+              <div class="section-title"><h2>Equipped items</h2><span>SAVED LOADOUT</span></div>
+              <div id="inventory-equipped" class="equipment-grid"></div>
+            </article>
+            <article class="card">
+              <div class="inventory-tools">
+                <h2>Equipment &amp; cargo</h2>
+                <div role="group" aria-label="Inventory view">
+                  <button id="inventory-list-view" class="secondary" aria-pressed="true">List</button>
+                  <button id="inventory-gallery-view" class="secondary" aria-pressed="false">Gallery</button>
+                </div>
+              </div>
+              <label for="inventory-search">Find an item</label>
+              <input id="inventory-search" type="search" placeholder="Search name or item number">
+              <label for="inventory-type">Item type</label>
+              <select id="inventory-type"><option value="all">All types</option></select>
+              <p class="hint">Green border = equipped.</p>
+              <p id="inventory-count" class="hint" role="status"></p>
+              <div id="inventory-list" class="inventory-table">
+                <table>
+                  <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Enchants</th></tr></thead>
+                  <tbody id="inventory-items"></tbody>
+                </table>
+              </div>
+              <div id="inventory-gallery" class="item-grid" hidden></div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="page-display" class="page" hidden>
+      <div class="eyebrow">CLIENT</div><h1>Make it your cockpit.</h1>
+      <p class="intro">Display preferences for your next launch. Changing these settings never resizes or restarts a running game.</p>
+      <article class="card settings-card">
+        <form id="display-form">
+          <h2>Display &amp; resolution</h2>
+          <label for="display-mode">Display mode</label>
+          <select id="display-mode" required disabled><option value="">Loading display modes...</option></select>
+          <label for="display-resolution">Resolution (windowed / fullscreen)</label>
+          <select id="display-resolution" required disabled><option value="">Loading display settings...</option></select>
+          <p class="hint">Fullscreen uses the engine's exclusive mode and requires a display-supported resolution. Borderless uses the primary display's desktop resolution automatically, without changing focus or making the window always-on-top. Widescreen HUD/FOV and draw-distance corrections are separate work.</p>
+          <p id="display-status" class="hint" role="status">Loading saved launch settings...</p>
+          <button id="save-display" class="primary" type="submit" disabled>Save display settings</button>
+        </form>
+      </article>
+    </section>
+    <section id="page-setup" class="page" hidden>
+      <div class="eyebrow">SERVER &amp; PANEL</div><h1>Systems control.</h1>
+      <p class="intro">Manage the local runtime, watch startup, and check your installation. Starting servers does not launch the client.</p>
+      <article class="card installation-control">
+        <div class="toolbar"><h2>Install / set up</h2><span id="installation-state" class="status pending">UNCHECKED</span></div>
+        <p id="installation-message" role="status">Check the local prerequisites before requesting setup.</p>
+        <p id="installation-stage" class="hint"></p>
+        <p class="hint">Prepares the dedicated local runtime. Existing initialized saves are preserved; unknown or partial databases require explicit recovery, not automatic cleaning. Exit the client and stop all servers first.</p>
+        <details class="advanced-settings">
+          <summary>SQL Express offline installer</summary>
+          <label for="sql-installer-path">Optional Microsoft SQL Express setup executable</label>
+          <input id="sql-installer-path" type="text" placeholder="Absolute path if offline media is not bundled" autocomplete="off">
+          <p class="hint">Needed only when the dedicated SQL instance is missing. Setup verifies Microsoft's signature before requesting installation. No guessed download or unrelated SQL-instance changes.</p>
+        </details>
+        <label class="setup-approval"><input id="approve-setup" type="checkbox"> I approve requesting Windows administrator permission for prerequisite/service/firewall setup.</label>
+        <div class="server-buttons">
+          <button id="check-installation" class="secondary" disabled>Check setup</button>
+          <button id="install-runtime" class="primary" disabled>Install / set up</button>
+        </div>
+        <p class="hint">This source checkout still requires Python to open the panel. A Python-free distributable and clean-Windows installation test remain release work. Setup does not enable LAN hosting.</p>
+      </article>
+      <article class="card server-control">
+        <div class="toolbar"><h2>Local server runtime</h2><span id="server-status" class="status pending">STOPPED</span></div>
+        <p id="server-message" role="status">Reading managed server status...</p>
+        <div id="startup-progress" hidden>
+          <label for="startup-bar" id="startup-label">Startup milestones</label>
+          <progress id="startup-bar" max="7" value="0" aria-describedby="startup-detail"></progress>
+          <p id="startup-detail" class="hint"></p>
+          <ol id="startup-steps" class="startup-steps"></ol>
+          <p class="hint">Verified milestones and native map-loading counts. Progress closes when startup completes.</p>
+        </div>
+        <div class="server-buttons">
+          <button id="start-servers" class="primary" disabled>Start local servers</button>
+          <button id="stop-servers" class="secondary" disabled>Stop local servers</button>
+          <a class="secondary" href="#play">Back to launch</a>
+        </div>
+        <p class="hint">Exit the game normally before stopping its servers or the panel. Local isolation remains in place; these controls do not enable remote hosting.</p>
+        <details class="advanced-settings"><summary>Managed processes</summary><ul id="server-processes" class="hint"></ul></details>
+      </article>
+      <div class="section-title"><h2>Installation diagnostics</h2><span>READ-ONLY CHECKS</span></div>
+      <div class="toolbar"><button id="refresh" class="secondary">Refresh checks</button><span id="network" class="hint"></span></div>
+      <div id="checks" class="stack"></div>
+    </section>
+    <footer><span>OPENRIVALS // LOCAL-FIRST FLIGHT DECK</span><span id="connection">CONNECTING</span></footer>
+  </main>
+  <div id="toast" role="status" hidden></div>
+  <div id="inventory-tooltip" class="item-tooltip" role="tooltip" hidden></div>
+</body>
+</html>

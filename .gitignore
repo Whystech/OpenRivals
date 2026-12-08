@@ -1,0 +1,15 @@
+/source/
+/runtime/
+/data/
+__pycache__/
+*.py[cod]
+.venv/
+/build/
+/dist/
+*.egg-info/
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.log

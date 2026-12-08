@@ -1,0 +1,1 @@
+"""OpenRivals local control panel."""

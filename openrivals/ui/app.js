@@ -1,0 +1,1042 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const token = $('meta[name="panel-token"]').content;
+const labels = {
+  play: "PLAY", pilots: "PILOTS & SAVES", inventory: "PILOTS & SAVES / INVENTORY",
+  worlds: "WORLD TOOLS", map: "WORLD TOOLS / LIVE MAP", economy: "WORLD TOOLS / ECONOMY",
+  display: "CLIENT", setup: "SERVER & PANEL",
+};
+const pageGroups = {play: "play", pilots: "saves", inventory: "saves",
+  worlds: "world", map: "world", economy: "world", display: "client", setup: "server"};
+let state;
+let toastTimer;
+let busy = false;
+let worldDirty = false;
+let displayDirty = false;
+let auctionLoaded = false;
+let inventoryRequest = 0;
+let inventoryKey = "";
+let pollTimer;
+let stateRevision = 0;
+let panelClosed = false;
+let inventoryData;
+let inventoryView = "list";
+let pilotPictures;
+let mapScript;
+let installationTimer;
+const equipmentSlots = ["Radar", "CPU", "Primary weapon", "Mark", "Secondary weapon", "Armor", "Engine", "Accessory", "Timed accessory", "Pet"];
+const itemTypes = {
+  0: "Automatic weapons", 1: "Vulcans", 2: "Dualists", 3: "Cannons", 4: "Rifles",
+  5: "Gatlings", 6: "Launchers", 7: "Mass drivers", 8: "Rockets", 9: "Missiles",
+  10: "Bundles", 11: "Mines", 12: "Shields", 13: "Dummies", 14: "Fixers", 15: "Decoys",
+  16: "Armor", 17: "Engines & support", 18: "Energy & fuel", 19: "Currency & materials",
+  20: "Cards", 21: "Enchantment cards", 22: "Tanks", 23: "Ammunition", 24: "Quest items",
+  25: "Radars", 26: "CPUs", 27: "Gamble cards", 28: "Destruction protection",
+  29: "Blasters", 30: "Railguns", 31: "Permanent accessories", 32: "Timed accessories",
+  33: "Nation buffs", 34: "Nation event items", 35: "Random boxes", 36: "Marks",
+  37: "Support skill items", 38: "Pets", 50: "Attack skills", 51: "Defense skills",
+  52: "Support skills", 53: "Attribute skills", 60: "Armor colors", 249: "Pet sockets",
+};
+
+function node(tag, className, value) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (value !== undefined) element.textContent = value;
+  return element;
+}
+
+function amount(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toLocaleString(undefined, {maximumFractionDigits: 2}) : "Unavailable";
+}
+
+function pilotBalances(character) {
+  const balances = node("dl", "pilot-balances");
+  for (const [label, key] of [["SPI", "spi"], ["Total XP", "experience"], ["War points", "war_points"],
+    ["Credits", "cash"], ["Queued credits", "pending_credits"], ["Mileage points", "mileage"],
+    ["Racing points", "racing_points"], ["Web points", "web_points"]]) {
+    balances.append(node("dt", "", label), node("dd", "", amount(character[key])));
+  }
+  return balances;
+}
+
+function notify(message) {
+  $("#toast").textContent = message;
+  $("#toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast").hidden = true; }, 4500);
+}
+
+async function request(path, body) {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "X-Panel-Token": token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  return data;
+}
+
+async function perform(work) {
+  if (busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  $("#error").hidden = true;
+  try {
+    await work();
+    const connection = $("#connection");
+    if (connection) connection.textContent = "LOCAL PANEL CONNECTED";
+  } catch (error) {
+    $("#error").textContent = error.message;
+    $("#error").hidden = false;
+    $("#error").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+  }
+}
+
+async function action(name, data) {
+  stateRevision++;
+  state = await request("/api/action", { action: name, data });
+  render();
+}
+
+function route() {
+  const page = location.hash.slice(1);
+  const current = Object.hasOwn(labels, page) ? page : "play";
+  for (const section of document.querySelectorAll(".page")) section.hidden = section.id !== `page-${current}`;
+  for (const link of document.querySelectorAll("#main-navigation a, .section-tabs a")) {
+    const active = link.dataset.group ? link.dataset.group === pageGroups[current] : link.dataset.page === current;
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  for (const tabs of document.querySelectorAll("[data-section-group]")) {
+    tabs.hidden = tabs.dataset.sectionGroup !== pageGroups[current];
+  }
+  $("#inventory-tooltip").hidden = true;
+  $("#page-label").textContent = labels[current];
+  if (current === "inventory" && state) loadInventory();
+}
+
+function pilotArtwork(profileId, className = "") {
+  const artwork = node("div", `pilot-art ${className}`);
+  artwork.dataset.pilotArt = profileId || "";
+  artwork.setAttribute("aria-hidden", "true");
+  return artwork;
+}
+
+function renderPilotArtwork() {
+  if (!state) return;
+  for (const artwork of document.querySelectorAll("[data-pilot-art]")) {
+    const profile = state.pilots.find((entry) => entry.id === artwork.dataset.pilotArt);
+    const saved = profile ? state.game.characters.find((entry) => entry.profile_id === profile.id) : undefined;
+    const gear = saved?.gear ?? profile?.gear;
+    const face = saved?.pilot_face ?? profile?.pilot_face ?? ((saved?.gender ?? profile?.gender) === "Female" ? 0 : 100);
+    const gearImage = pilotPictures?.gears.find((entry) => entry.gear === gear);
+    const portrait = pilotPictures?.portraits.find((entry) => entry.face === face);
+    artwork.replaceChildren();
+    if (gearImage) {
+      const image = node("img", "pilot-gear-art");
+      image.src = gearImage.image;
+      image.alt = "";
+      artwork.append(image);
+    } else {
+      artwork.append(node("span", "gear-emblem", gear?.[0] ?? "?"));
+    }
+    if (profile && portrait) {
+      const image = node("img", "pilot-portrait");
+      image.src = portrait.image;
+      image.alt = "";
+      artwork.append(image);
+    }
+  }
+}
+
+function renderSelect(selector, entries, selected, emptyLabel) {
+  const select = $(selector);
+  select.replaceChildren();
+  if (emptyLabel) {
+    const option = node("option", "", emptyLabel);
+    option.value = "";
+    select.append(option);
+  }
+  for (const entry of entries) {
+    const option = node("option", "", entry.name);
+    option.value = entry.id;
+    select.append(option);
+  }
+  select.value = selected || "";
+}
+
+function rateMode() {
+  const remote = $("#world-type").value === "remote";
+  $("#rates-fields").hidden = remote;
+  $("#rates-fields").disabled = remote;
+  $("#npc-fields").hidden = remote;
+  $("#npc-fields").disabled = remote;
+  $("#remote-rates").hidden = !remote;
+}
+
+function syncMultiplierSliders() {
+  for (const slider of document.querySelectorAll("[data-multiplier]")) {
+    const input = $(`#${slider.dataset.multiplier}`);
+    slider.value = input.value;
+    slider.setAttribute("aria-valuetext", `${input.value}\u00d7`);
+  }
+}
+
+function fillWorld(world) {
+  const form = $("#world-form");
+  for (const key of ["id", "name", "kind", "host", "port", "client_path", "server_path"]) {
+    form.elements.namedItem(key).value = world[key] ?? "";
+  }
+  for (const key of ["experience", "drops", "spi"]) {
+    form.elements.namedItem(key).value = world.rates[key];
+  }
+  for (const key of ["respawn_speed", "population"]) {
+    form.elements.namedItem(key).value = world.npc?.[key] ?? 1;
+  }
+  syncMultiplierSliders();
+  $("#world-form-title").textContent = world.id ? "World settings" : "Add a world";
+  worldDirty = false;
+  rateMode();
+}
+
+function fillPilot(profile, saved) {
+  const form = $("#pilot-form");
+  form.elements.namedItem("id").value = profile?.id ?? "";
+  for (const key of ["name", "gender", "gear", "faction"]) {
+    const value = (key === "name" || key === "gender") ? saved?.[key] ?? profile?.[key] : profile?.[key];
+    form.elements.namedItem(key).value = value ?? (key === "gender" ? "Male" : key === "gear" ? "I-Gear" : key === "faction" ? "Undecided" : "");
+  }
+  $("#pilot-form-title").textContent = profile ? "Edit pilot profile" : "Create a profile";
+  $("#save-pilot").textContent = profile ? "Save profile" : "Create profile";
+  $("#new-pilot").hidden = !profile;
+  $("#pilot-face").value = saved?.pilot_face ?? profile?.pilot_face ?? ($("#pilot-gender").value === "Male" ? 100 : 0);
+  $("#pilot-wallet").hidden = !saved;
+  $("#pilot-wallet").disabled = !saved;
+  for (const key of ["spi", "cash", "mileage"]) form.elements.namedItem(key).value = saved?.[key] ?? 0;
+  renderPilotPictures();
+}
+
+function renderPilotPictures() {
+  for (const selector of ["#gear-pictures", "#portrait-pictures"]) $(selector).replaceChildren();
+  if (!pilotPictures) return;
+  const choice = (label, image, selected, select) => {
+    const button = node("button", "picture-choice");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(selected));
+    const picture = node("img");
+    picture.src = image;
+    picture.alt = "";
+    button.append(picture, node("span", "", label));
+    button.onclick = () => { select(); renderPilotPictures(); };
+    return button;
+  };
+  for (const gear of pilotPictures.gears) {
+    $("#gear-pictures").append(choice(gear.gear, gear.image, $("#pilot-gear").value === gear.gear,
+      () => { $("#pilot-gear").value = gear.gear; }));
+  }
+  const portraits = pilotPictures.portraits;
+  for (const [index, portrait] of portraits.entries()) {
+    $("#portrait-pictures").append(choice(`${portrait.gender} ${index % 5 + 1}`, portrait.image,
+      Number($("#pilot-face").value) === portrait.face, () => {
+        $("#pilot-face").value = portrait.face;
+        $("#pilot-gender").value = portrait.gender;
+      }));
+  }
+  renderPilotArtwork();
+}
+
+async function loadPilotPictures() {
+  if (pilotPictures) return;
+  if (!state.api_features?.includes("pilot-options")) {
+    throw new Error("Restart the dashboard after exiting the game to load pilot pictures. This backend is older than the page.");
+  }
+  $("#pilot-picture-status").textContent = "Loading original client portraits and gear pictures...";
+  pilotPictures = await request("/api/pilot-options");
+  $("#pilot-picture-status").textContent = "Original client portraits and native gear armor pictures.";
+  renderPilotPictures();
+}
+
+function renderStartup(servers) {
+  const startup = servers.startup;
+  $("#startup-progress").hidden = !startup?.steps.length || !["starting", "failed"].includes(servers.state);
+  if (!startup?.steps.length) return;
+  $("#startup-bar").max = startup.total;
+  $("#startup-bar").value = startup.completed;
+  $("#startup-label").textContent = `${servers.state === "starting" ? "Startup" : "Last startup"}: ${startup.completed}/${startup.total} milestones`;
+  const maps = startup.maps;
+  $("#startup-detail").textContent = `${startup.elapsed_seconds.toFixed(1)}s elapsed / World maps loaded: ${maps.field_loaded} / NPC maps loaded: ${maps.npc_loaded} / NPC connections: ${maps.npc_connected}/${maps.npc_expected ?? "waiting for map count"}`;
+  $("#startup-steps").replaceChildren();
+  for (const step of startup.steps) {
+    const item = node("li", "startup-step");
+    const status = step.state === "ready" ? "ready" : step.state === "failed" ? "blocked" : "pending";
+    const description = node("div");
+    description.append(node("strong", "", step.name), node("p", "hint", step.detail));
+    item.append(node("span", `status ${status}`, step.state.toUpperCase()), description);
+    $("#startup-steps").append(item);
+  }
+}
+
+function renderDisplay(runtimeOnly = false) {
+  const available = state.display && Array.isArray(state.display_resolutions) && Array.isArray(state.display_modes);
+  $("#display-mode").disabled = !available;
+  $("#save-display").disabled = !available;
+  if (!available) {
+    $("#display-resolution").disabled = true;
+    $("#display-status").textContent = "Dashboard update pending. Exit the game normally, then close and reopen the dashboard to load display controls. Refreshing this page alone does not update the running backend.";
+    return;
+  }
+  if (!displayDirty && !runtimeOnly) {
+    for (const [selector, entries, value] of [
+      ["#display-mode", state.display_modes, state.display.mode],
+      ["#display-resolution", state.display_resolutions, state.display.resolution],
+    ]) {
+      $(selector).replaceChildren(...entries.map((entry) => {
+        const option = node("option", "", selector === "#display-mode"
+          ? entry[0].toUpperCase() + entry.slice(1) : entry.replace("x", " \u00d7 "));
+        option.value = entry;
+        return option;
+      }));
+      $(selector).value = value;
+    }
+  }
+  $("#display-resolution").disabled = $("#display-mode").value === "borderless";
+  const saved = state.display.mode === "borderless" ? "borderless, desktop resolution"
+    : `${state.display.mode}, ${state.display.resolution}`;
+  const requested = state.client.requested_display;
+  $("#display-status").textContent = `Saved for next launch: ${saved}.`
+    + (requested ? ` Last launch requested: ${requested.mode || "windowed"}`
+      + (requested.mode === "borderless" ? ", desktop resolution." : `, ${requested.resolution}.`) : "");
+}
+
+function render(liveOnly = false) {
+  const world = state.worlds.find((entry) => entry.id === state.selected_world);
+  const pilot = state.pilots.find((entry) => entry.id === state.selected_pilot);
+  const character = state.game.characters.find((entry) => entry.profile_id === state.selected_pilot);
+  if (!liveOnly) {
+    renderSelect("#pilot-select", state.pilots, state.selected_pilot, "Choose a profile");
+    renderSelect("#world-select", state.worlds, state.selected_world);
+    $("#pilot-count").textContent = state.pilots.length;
+    $("#active-pilot-name").textContent = character?.name ?? pilot?.name ?? "Choose your pilot";
+    $("#play-pilot-name").textContent = character?.name ?? pilot?.name ?? "No pilot selected";
+    $("#play-pilot-detail").textContent = character
+      ? `${character.gear} / level ${character.level} / ${amount(character.spi)} SPI`
+      : pilot ? `${pilot.gear} / launcher profile` : "Create a profile under Pilots & saves to get started.";
+    $("#play-world-name").textContent = world.name;
+    $("#context-pilot-art").dataset.pilotArt = state.selected_pilot ?? "";
+    $("#play-pilot-art").dataset.pilotArt = state.selected_pilot ?? "";
+    $("#pilot-summary").textContent = character
+      ? `${character.gear} / ${character.faction} / level ${character.level} / game save`
+      : pilot ? `${pilot.gear} / ${pilot.faction} / launcher profile`
+      : "Your hangar is empty. Create your first launcher profile.";
+    $("#world-summary").textContent = `${world.host}:${world.port} / ${world.kind === "local" ? "offline world" : "remote world"}`;
+    $("#world-kind").textContent = world.kind === "local" ? "LOCAL WORLD" : "REMOTE WORLD";
+    const blocked = state.runtime.checks.filter((check) => check.status === "blocked");
+    $("#launch-reason").textContent = blocked.length
+      ? `${blocked.length} prerequisite check(s) blocked. Open Server & panel for details.`
+      : state.game.ready
+        ? "Launch the original client with your selected pilot and display settings."
+        : "Prepare the local runtime in Server & panel before launching.";
+  }
+  const servers = state.servers;
+  const npc = servers.npc;
+  const populationMaximum = state.npc_limits?.population ?? 2;
+  $("#npc-update-status").hidden = populationMaximum >= 50;
+  $("#npc-update-status").textContent = `This running dashboard supports population up to ${populationMaximum}\u00d7. Exit the game normally, then close and reopen the dashboard to unlock 50\u00d7. Refreshing this page alone does not update the backend.`;
+  $("#npc-applied").textContent = ["starting", "running"].includes(servers.state) && npc
+    ? `Current server run: ${npc.respawn_speed}\u00d7 respawn speed / ${npc.population}\u00d7 population. Saved changes wait for a restart.`
+    : "Servers are stopped. Saved NPC settings apply on the next local start.";
+  $("#refresh-market").disabled = world.kind !== "local" || !state.game.ready;
+  const missionCreditsAvailable = state.api_features?.includes("mission-credits");
+  $("#refresh-mission-credits").disabled = !missionCreditsAvailable || world.kind !== "local" || !state.game.ready;
+  if (!state.api_features?.includes("pilot-options")) $("#pilot-picture-status").textContent = "Restart the dashboard after exiting the game to load native pilot pictures.";
+  if (!missionCreditsAvailable) $("#mission-credit-status").textContent = "Restart the dashboard after exiting the game to load mission credit controls.";
+  const auctionAvailable = state.api_features?.includes("destruction-auction");
+  $("#refresh-destruction-auction").disabled = !auctionAvailable || world.kind !== "local" || !state.game.ready;
+  $("#save-destruction-auction").disabled = !auctionAvailable || !auctionLoaded || world.kind !== "local" || !state.game.ready || servers.state !== "stopped";
+  if (!auctionAvailable) $("#destruction-auction-status").textContent = "Restart the dashboard after exiting the game to load destruction-auction controls. The running backend is older than this page.";
+  if (!missionCreditsAvailable || world.kind !== "local" || !state.game.ready) $("#save-mission-credits").disabled = true;
+  const clientActive = ["starting", "running"].includes(state.client.state)
+    || Boolean(state.client.pid && state.client.exit_code === null);
+  const setupActive = state.installation?.status === "in_progress";
+  const recovery = Boolean(state.portable_saves?.recovery_required);
+  const away = state.multiplayer?.away;
+  const interlocked = setupActive || recovery || away?.active;
+  const active = ["starting", "running", "stopping"].includes(servers.state) || clientActive;
+  renderInstallation();
+  renderMultiplayer();
+  const portable = state.api_features?.includes("portable-saves");
+  $("#portable-status").textContent = portable ? state.portable_saves.message
+    : "Restart the dashboard backend after exiting the game to load portable checkpoint support.";
+  $("#export-save").disabled = !portable || active || interlocked || !character || !state.game.ready || world.kind !== "local";
+  for (const id of ["import-save-file", "import-save"]) {
+    $(`#${id}`).disabled = !portable || active || interlocked || !state.game.ready || world.kind !== "local";
+  }
+  $("#import-recovery").hidden = !recovery;
+  $("#resume-import").disabled = $("#cancel-import").disabled = active || setupActive || !recovery;
+  $("#shutdown").disabled = setupActive;
+  $("#telemetry-panel").textContent = "Connected";
+  $("#telemetry-panel").className = "telemetry-ready";
+  $("#telemetry-server").textContent = servers.state;
+  $("#telemetry-server").className = servers.state === "running" ? "telemetry-ready" : "";
+  $("#telemetry-client").textContent = state.client.state;
+  $("#telemetry-client").className = clientActive ? "telemetry-ready" : "";
+  $("#runtime-indicator").textContent = `SERVER ${servers.state.toUpperCase()}`;
+  $("#runtime-indicator").className = `status ${servers.state === "running" ? "ready" : servers.state === "failed" ? "blocked" : "pending"}`;
+  $("#play-npc-summary").textContent = ["starting", "running"].includes(servers.state) && npc
+    ? `Local runtime ${servers.state}. ${npc.population}\u00d7 NPC population / ${npc.respawn_speed}\u00d7 respawn speed.`
+    : `Local runtime ${servers.state}. Open Server & panel for startup and process details.`;
+  $("#server-status").textContent = servers.state.toUpperCase();
+  $("#server-status").className = `status ${servers.state === "running" ? "ready" : servers.state === "failed" ? "blocked" : "pending"}`;
+  $("#server-message").textContent = servers.error || (servers.prepared
+    ? servers.message : "Local runtime setup has not been prepared. See the README before starting servers.");
+  renderStartup(servers);
+  $("#start-servers").disabled = active || interlocked || !servers.prepared || !state.game.ready || world.kind !== "local";
+  $("#stop-servers").disabled = clientActive || state.multiplayer?.hosting || !["starting", "running", "failed"].includes(servers.state);
+  $("#launch-client").disabled = away?.active
+    ? clientActive || away.stage !== "playing" || away.recovery_required
+    : interlocked || clientActive || servers.state !== "running" || !character || !state.game.ready || world.kind !== "local";
+  $("#pilot-select").disabled = $("#world-select").disabled = Boolean(away?.active);
+  $("#client-message").textContent = state.client.message;
+  renderDisplay(liveOnly);
+  $("#server-processes").replaceChildren();
+  for (const process of servers.processes) {
+    $("#server-processes").append(node("li", "", `${process.name}${process.port ? ` / TCP ${process.port}` : ""} / PID ${process.pid} / ${process.exit_code === null ? "alive" : `exit ${process.exit_code}`}`));
+  }
+  for (const edit of document.querySelectorAll("[data-pilot-edit]")) {
+    edit.disabled = interlocked || world.kind !== "local" || (edit.dataset.pilotEdit === "saved" && (clientActive || !state.game.ready));
+  }
+  clearTimeout(pollTimer);
+  if (active || away?.active || state.multiplayer?.hosting) pollTimer = setTimeout(pollServers, servers.state === "starting" ? 1000 : 3000);
+  renderMapSupport();
+  if (liveOnly) return;
+
+  $("#pilot-list").replaceChildren();
+  if (!state.pilots.length) {
+    const empty = node("article", "card");
+    empty.append(node("h3", "", "Your first pilot starts here"), node("p", "muted", "Create a launcher profile. No game account or character is created yet."));
+    $("#pilot-list").append(empty);
+  }
+  for (const entry of state.pilots) {
+    const saved = state.game.characters.find((character) => character.profile_id === entry.id);
+    const card = node("article", `card profile-card ${entry.id === state.selected_pilot ? "selected" : ""}`);
+    const emblem = pilotArtwork(entry.id);
+    const description = node("div", "profile-description");
+    description.append(
+      node("h3", "", saved?.name ?? entry.name),
+      node("p", "muted", saved ? `${saved.gear} / ${saved.faction} / level ${saved.level} / ${saved.gender ?? "Unknown"}` : `${entry.gear} / ${entry.faction} / ${entry.gender ?? "Male"}`),
+      node("small", "hint", saved ? "REAL LOCAL GAME SAVE" : "LAUNCHER PROFILE / NO GAME SAVE"),
+    );
+    if (saved) description.append(node("p", "pilot-funds",
+      `${amount(saved.spi)} SPI / ${amount(saved.war_points)} WP / ${amount(saved.cash)} credits / ${amount(saved.experience)} XP`));
+    const buttons = node("div", "profile-actions");
+    const select = node("button", "secondary", entry.id === state.selected_pilot ? "Selected" : "Select");
+    select.disabled = entry.id === state.selected_pilot;
+    select.onclick = () => perform(() => action("select", { selected_pilot: entry.id }));
+    const remove = node("button", "quiet danger", "Delete");
+    remove.disabled = Boolean(saved);
+    if (saved) remove.title = "Game-pilot deletion is not implemented; your save is protected.";
+    remove.onclick = () => {
+      if (confirm(`Delete launcher profile "${entry.name}"? This does not delete a game character.`)) {
+        perform(async () => { await action("pilot.delete", { id: entry.id }); notify("Launcher profile deleted."); });
+      }
+    };
+    buttons.append(select, remove);
+    const edit = node("button", "quiet", "Edit");
+    edit.dataset.pilotEdit = saved ? "saved" : "profile";
+    edit.disabled = world.kind !== "local" || (Boolean(saved) && (clientActive || !state.game.ready));
+    edit.onclick = () => perform(async () => {
+      fillPilot(entry, saved);
+      $("#pilot-form").scrollIntoView({behavior: "smooth", block: "nearest"});
+      await loadPilotPictures();
+    });
+    buttons.append(edit);
+    if (!saved) {
+      const create = node("button", "primary", "Create game pilot");
+      create.disabled = !state.game.ready;
+      create.title = state.game.error || "Create a real tutorial character with starter equipment.";
+      create.onclick = () => {
+        if (!confirm(`Create a real ${entry.gear} game pilot named "${entry.name}"? It starts in the tutorial; nation is chosen in game.`)) return;
+        perform(async () => {
+          await action("pilot.create_game", { id: entry.id });
+          notify("Game pilot and starter equipment created. Gameplay launch is still pending.");
+        });
+      };
+      buttons.append(create);
+    }
+    card.append(emblem, description, buttons);
+    $("#pilot-list").append(card);
+  }
+
+  $("#world-list").replaceChildren();
+  for (const entry of state.worlds) {
+    const button = node("button", `card world-card ${entry.id === state.selected_world ? "selected" : ""}`);
+    button.append(node("span", "eyebrow", entry.kind === "local" ? "OFFLINE / LOCAL" : "CO-OP / REMOTE"), node("h3", "", entry.name), node("p", "muted", `${entry.host}:${entry.port}`));
+    button.onclick = () => {
+      if (worldDirty && !confirm("Discard unsaved world settings?")) return;
+      perform(async () => {
+        await action("select", { selected_world: entry.id });
+        fillWorld(state.worlds.find((item) => item.id === entry.id));
+      });
+    };
+    $("#world-list").append(button);
+  }
+  if (!worldDirty) fillWorld(world);
+  $("#checks").replaceChildren();
+  for (const check of state.runtime.checks) {
+    const row = node("article", "card check");
+    const detail = node("div");
+    detail.append(node("h3", "", check.name), node("p", "muted", check.detail));
+    row.append(node("span", `status ${check.status}`, check.status.toUpperCase()), detail);
+    $("#checks").append(row);
+  }
+  renderPilotArtwork();
+  $("#network").textContent = state.network.error
+    ? `Network detection failed: ${state.network.error}`
+    : `Detected LAN addresses: ${state.network.addresses.join(", ") || "none"}`;
+  const currentInventory = `${state.selected_world}:${state.selected_pilot}:${character?.id}:${state.game.ready}`;
+  if (location.hash === "#inventory" && currentInventory !== inventoryKey) loadInventory();
+}
+
+function renderMapSupport() {
+  if (!state.api_features?.includes("map-tracking")) {
+    $("#map-status").textContent = "Live tracking requires the updated dashboard backend. Exit the game normally, then close and reopen the dashboard. Refreshing this page alone cannot update the backend.";
+    $("#refresh-map").disabled = true;
+    return;
+  }
+  if (typeof syncMapContext === "function") {
+    syncMapContext();
+    return;
+  }
+  if (mapScript) return;
+  mapScript = document.createElement("script");
+  mapScript.src = "/map.js";
+  mapScript.onload = () => syncMapContext();
+  mapScript.onerror = () => {
+    $("#map-status").textContent = "The live map interface could not load. Refresh the dashboard to retry.";
+    mapScript.remove();
+    mapScript = null;
+  };
+  document.head.append(mapScript);
+}
+
+async function pollServers() {
+  if (panelClosed) return;
+  if (busy) {
+    pollTimer = setTimeout(pollServers, 1000);
+    return;
+  }
+  try {
+    const revision = stateRevision;
+    const lightweight = state.api_features?.includes("live-status");
+    const [updated, multiplayer] = await Promise.all([
+      request(lightweight ? "/api/live" : "/api/state"),
+      state.api_features?.includes("multiplayer-sessions") ? request("/api/multiplayer") : Promise.resolve(null),
+    ]);
+    if (multiplayer) updated.multiplayer = multiplayer;
+    if (panelClosed) return;
+    if (busy || revision !== stateRevision) {
+      pollTimer = setTimeout(pollServers, 1000);
+      return;
+    }
+    state = lightweight ? {...state, ...updated} : updated;
+    render(true);
+  } catch (error) {
+    if (panelClosed) return;
+    $("#telemetry-panel").textContent = "Unavailable";
+    $("#telemetry-panel").className = "";
+    $("#error").textContent = `Server status could not be refreshed: ${error.message}`;
+    $("#error").hidden = false;
+    pollTimer = setTimeout(pollServers, 5000);
+  }
+}
+
+$("#start-servers").onclick = () => perform(() => action("server.start", {}));
+$("#stop-servers").onclick = () => perform(() => action("server.stop", {}));
+$("#launch-client").onclick = () => perform(() => action("client.launch", {}));
+
+function renderMultiplayer() {
+  const available = state.api_features?.includes("multiplayer-sessions");
+  const multiplayer = state.multiplayer;
+  const away = multiplayer?.away;
+  const clientActive = ["starting", "running"].includes(state.client.state)
+    || Boolean(state.client.pid && state.client.exit_code === null);
+  $("#multiplayer-mode").textContent = away?.active ? "AWAY" : multiplayer?.hosting ? "HOSTING" : "SOLO";
+  $("#multiplayer-mode").className = `status ${away?.error || away?.overdue ? "blocked" : "ready"}`;
+  const age = away?.checkpoint_age_seconds;
+  $("#multiplayer-status").textContent = !available
+    ? "Restart the dashboard backend to load paired multiplayer support."
+    : away?.active
+      ? `${away.stage.toUpperCase()} / last durable local checkpoint ${Math.floor(age)}s ago. ${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
+      : away?.notice || (multiplayer.hosting ? `${multiplayer.guests} paired session(s). Share the private invitation below.` : "Solo. Your local pilot is the source of truth when joining.");
+  const selectedAddress = $("#host-address").value;
+  renderSelect("#host-address", (state.network?.addresses || []).map(address => ({id: address, name: address})), selectedAddress || state.network?.addresses?.[0]);
+  $("#host-invitation").value = multiplayer?.invitation ? JSON.stringify(multiplayer.invitation) : "";
+  const locked = !available || state.installation?.status === "in_progress" || state.portable_saves?.recovery_required;
+  $("#host-world").disabled = locked || away?.active || multiplayer?.hosting || state.servers.state !== "running" || !multiplayer?.native_checkpoint_supported;
+  $("#stop-hosting").disabled = locked || !multiplayer?.hosting;
+  $("#join-world").disabled = locked || away?.active || multiplayer?.hosting || clientActive || state.servers.state !== "stopped" || !state.selected_pilot || !state.game.ready;
+  $("#sync-away").disabled = locked || !away?.active || away.stage !== "playing";
+  $("#resume-away").disabled = locked || !away?.recovery_required || clientActive;
+  $("#leave-away").disabled = locked || !away?.active || clientActive;
+  $("#recover-away").disabled = locked || !away?.active || clientActive;
+}
+
+$("#host-world").onclick = () => perform(() => action("multiplayer.host", {
+  address: $("#host-address").value, approve_uac: $("#approve-peer").checked,
+}));
+$("#stop-hosting").onclick = () => perform(() => action("multiplayer.stop_host", {}));
+$("#join-world").onclick = () => perform(() => action("multiplayer.join", {
+  invitation: JSON.parse($("#join-invitation").value),
+}));
+$("#sync-away").onclick = () => perform(() => action("multiplayer.sync", {}));
+$("#resume-away").onclick = () => perform(() => action("multiplayer.resume", {}));
+$("#leave-away").onclick = () => perform(() => action("multiplayer.leave", {}));
+$("#recover-away").onclick = () => {
+  if (confirm("Return using only the last checkpoint received on this PC? Progress not received from the host cannot be recovered while it is unavailable.")) {
+    perform(() => action("multiplayer.leave", {disconnected: true}));
+  }
+};
+
+function renderInstallation() {
+  const available = state.api_features?.includes("installation");
+  const setup = state.installation;
+  const installing = setup?.status === "in_progress";
+  $("#installation-state").textContent = (setup?.status ?? "unavailable").replaceAll("_", " ").toUpperCase();
+  $("#installation-state").className = `status ${setup?.status === "ready" ? "ready" : setup?.status === "failed" ? "blocked" : "pending"}`;
+  $("#installation-message").textContent = available ? setup.message
+    : "Restart the dashboard backend after exiting the game to load installation support.";
+  $("#installation-stage").textContent = setup ? `Stage: ${setup.stage} / ${setup.code}` : "";
+  const active = state.servers.state !== "stopped" || ["starting", "running"].includes(state.client.state)
+    || Boolean(state.client.pid && state.client.exit_code === null);
+  const locked = !available || installing || active || state.portable_saves?.recovery_required
+    || state.multiplayer?.away?.active || state.multiplayer?.hosting;
+  $("#check-installation").disabled = locked;
+  $("#install-runtime").disabled = locked || !$("#approve-setup").checked;
+  $("#sql-installer-path").disabled = installing;
+  $("#approve-setup").disabled = installing;
+  if (installing && !installationTimer) installationTimer = setTimeout(pollInstallation, 1000);
+}
+
+async function pollInstallation() {
+  installationTimer = undefined;
+  if (panelClosed) return;
+  try {
+    state.installation = await request("/api/installation");
+    render(true);
+    if (state.installation.status !== "in_progress") {
+      state = await request("/api/state");
+      render();
+    }
+  } catch (error) {
+    $("#installation-message").textContent = `Setup status could not be refreshed: ${error.message}`;
+    $("#error").textContent = error.message;
+    $("#error").hidden = false;
+    installationTimer = setTimeout(pollInstallation, 5000);
+  }
+}
+
+$("#approve-setup").onchange = renderInstallation;
+$("#check-installation").onclick = () => perform(() => action("installation.check", {}));
+$("#install-runtime").onclick = () => perform(() => action("installation.start", {
+  approve_uac: $("#approve-setup").checked,
+  sql_installer: $("#sql-installer-path").value.trim() || null,
+}));
+
+$("#export-save").onclick = () => perform(async () => {
+  const response = await fetch("/api/saves/export", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Panel-Token": token},
+    body: JSON.stringify({pilot_id: state.selected_pilot}),
+  });
+  if (!response.ok) throw new Error((await response.json()).error || `Export failed (${response.status}).`);
+  const url = URL.createObjectURL(await response.blob());
+  const download = document.createElement("a");
+  download.href = url;
+  download.download = `OpenRivals-${state.selected_pilot}.json`;
+  download.hidden = true;
+  document.body.append(download);
+  download.click();
+  download.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  notify("Portable checkpoint stored locally; browser download requested.");
+});
+$("#import-save-form").onsubmit = (event) => {
+  event.preventDefault();
+  const file = $("#import-save-file").files[0];
+  if (!file) return;
+  perform(async () => {
+    if (!file.size || file.size > 32 * 1024 * 1024 + 4096) throw new Error("Choose a checkpoint up to 32 MiB.");
+    const response = await fetch("/api/saves/import", {
+      method: "POST", headers: {"Content-Type": "application/json", "X-Panel-Token": token}, body: file,
+    });
+    const updated = await response.json();
+    if (!response.ok) {
+      state = await request("/api/state");
+      render();
+      throw new Error(updated.error || `Import failed (${response.status}).`);
+    }
+    state = updated;
+    render();
+    fillPilot(null);
+    $("#import-save-file").value = "";
+    notify("Portable pilot imported and checkpoint published.");
+  });
+};
+$("#resume-import").onclick = () => perform(() => action("saves.resume", {}));
+$("#cancel-import").onclick = () => perform(() => action("saves.cancel", {}));
+
+async function loadInventory() {
+  const generation = ++inventoryRequest;
+  const character = state.game.characters.find((entry) => entry.profile_id === state.selected_pilot);
+  inventoryKey = `${state.selected_world}:${state.selected_pilot}:${character?.id}:${state.game.ready}`;
+  const message = $("#inventory-message");
+  $("#inventory-empty").hidden = false;
+  $("#inventory-content").hidden = true;
+  $("#inventory-tooltip").hidden = true;
+  inventoryData = null;
+  $("#inventory-items").replaceChildren();
+  if (!state.game.ready) {
+    message.textContent = state.game.error;
+    return;
+  }
+  message.textContent = "Reading your pilot's game inventory...";
+  try {
+    const result = await request("/api/inventory");
+    if (generation !== inventoryRequest) return;
+    if (!result.character) {
+      message.textContent = "Choose an active pilot above, then create its game character under Pilots & profiles.";
+      return;
+    }
+    $("#inventory-title").textContent = `${result.character.name} / ${result.character.gear} / level ${result.character.level}`;
+    inventoryData = result;
+    const typeFilter = $("#inventory-type");
+    const selectedType = typeFilter.value;
+    typeFilter.replaceChildren(new Option("All types", "all"));
+    const kinds = [...new Set(result.items.map((item) => item.kind))];
+    kinds.sort((a, b) => itemType(a).localeCompare(itemType(b)));
+    for (const kind of kinds) typeFilter.add(new Option(itemType(kind), String(kind)));
+    if (kinds.some((kind) => String(kind) === selectedType)) typeFilter.value = selectedType;
+    renderInventoryItems();
+    $("#inventory-empty").hidden = true;
+    $("#inventory-content").hidden = false;
+  } catch (error) {
+    if (generation === inventoryRequest) message.textContent = `Inventory could not be read: ${error.message}`;
+  }
+}
+
+function itemType(kind) {
+  return itemTypes[kind] ?? (Number.isInteger(kind) ? `Type ${kind}` : "Unknown type");
+}
+
+function showItemDetails(item, target) {
+  const tooltip = $("#inventory-tooltip");
+  tooltip.replaceChildren(node("h3", "", item.name || `Item #${item.item_id}`));
+  tooltip.append(node("p", "eyebrow", itemType(item.kind)));
+  if (item.description) tooltip.append(node("p", "", item.description));
+  const details = node("dl", "item-stats");
+  const values = [
+    ["Quantity", item.quantity], ["Enchants", item.enchants],
+    ["Required level", item.required_level], ["Required gear mask", item.required_gear],
+    ["Base ability (min)", item.ability_min], ["Base ability (max)", item.ability_max],
+    ["Weight", item.weight], ["Base hit rate", item.hit_rate], ["Base defense", item.defense],
+    ["Range", item.range], ["Base endurance", item.endurance], ["Reattack time (ms)", item.reattack_ms],
+    ["Shots", item.shots], ["Volleys", item.volleys], ["Base price", item.base_price],
+  ];
+  for (const [label, value] of values) {
+    if (value === undefined || value === null || (value === 0 && !["Quantity", "Enchants"].includes(label))) continue;
+    details.append(node("dt", "", label), node("dd", "", Number.isInteger(value) ? value.toLocaleString() : Number(value.toFixed(4)).toLocaleString()));
+  }
+  tooltip.append(details, node("p", "hint", "Base template stats only; not the final enchanted or buffed values."));
+  if (item.icon_error) tooltip.append(node("p", "hint", `Picture unavailable: ${item.icon_error}`));
+  tooltip.hidden = false;
+  const bounds = target.getBoundingClientRect();
+  tooltip.style.left = `${Math.max(12, Math.min(bounds.left, window.innerWidth - tooltip.offsetWidth - 12))}px`;
+  tooltip.style.top = `${Math.max(12, Math.min(bounds.bottom + 8, window.innerHeight - tooltip.offsetHeight - 12))}px`;
+}
+
+function itemTile(item) {
+  const tile = node("button", `item-tile ${item.wear ? "is-equipped" : ""}`);
+  tile.type = "button";
+  tile.setAttribute("aria-label", `${item.name || `Item #${item.item_id}`}, quantity ${item.quantity}${item.wear ? ", equipped" : ""}`);
+  if (item.icon) {
+    const image = node("img", "item-picture");
+    image.src = item.icon;
+    image.alt = "";
+    tile.append(image);
+  } else {
+    tile.append(node("span", "missing-icon", "No picture"));
+  }
+  tile.append(node("span", "item-quantity", `x${item.quantity.toLocaleString()}`),
+    node("span", "item-name", item.name || `Item #${item.item_id}`));
+  attachItemDetails(tile, item);
+  return tile;
+}
+
+function attachItemDetails(target, item) {
+  target.setAttribute("aria-describedby", "inventory-tooltip");
+  for (const event of ["mouseenter", "click"]) target.addEventListener(event, () => showItemDetails(item, target));
+  target.addEventListener("focus", () => requestAnimationFrame(() => {
+    if (document.activeElement === target) showItemDetails(item, target);
+  }));
+  for (const event of ["mouseleave", "blur"]) target.addEventListener(event, () => { $("#inventory-tooltip").hidden = true; });
+}
+
+function renderInventoryItems() {
+  if (!inventoryData) return;
+  const {character, items} = inventoryData;
+  $("#inventory-tooltip").hidden = true;
+  $("#inventory-pilot").replaceChildren(
+    pilotArtwork(state.selected_pilot),
+    node("h2", "", character.name),
+    node("p", "muted", `${character.gear} / ${character.faction}`),
+    node("p", "", `Level ${character.level}`),
+    pilotBalances(character),
+    node("p", "hint", `${items.filter((item) => item.wear).length} equipped / ${items.filter((item) => !item.wear).length} cargo stacks`),
+  );
+  renderPilotArtwork();
+  $("#inventory-equipped").replaceChildren();
+  for (const [slot, label] of equipmentSlots.entries()) {
+    const container = node("div", "equipment-slot");
+    container.append(node("h3", "hint", label));
+    const equipped = items.filter((item) => item.wear && item.slot === slot);
+    if (equipped.length) for (const item of equipped) container.append(itemTile(item));
+    else container.append(node("div", "empty-slot", "Empty"));
+    $("#inventory-equipped").append(container);
+  }
+  const term = $("#inventory-search").value.trim().toLowerCase();
+  const type = $("#inventory-type").value;
+  const filtered = items.filter((item) => (type === "all" || String(item.kind) === type)
+    && `${item.name || ""} ${item.item_id}`.toLowerCase().includes(term));
+  $("#inventory-count").textContent = `${filtered.length} of ${items.length} saved item stacks`;
+  $("#inventory-items").replaceChildren();
+  $("#inventory-gallery").replaceChildren();
+  for (const item of filtered) {
+      const row = node("tr", item.wear ? "is-equipped" : "");
+      const name = node("button", "item-list-name", item.name || `Item #${item.item_id}`);
+      name.type = "button";
+      if (item.wear) name.setAttribute("aria-label", `${name.textContent}, equipped`);
+      attachItemDetails(name, item);
+      const cell = node("td");
+      cell.append(name);
+      row.append(
+        cell,
+        node("td", "", item.quantity),
+        node("td", "", item.enchants),
+      );
+      $("#inventory-items").append(row);
+      $("#inventory-gallery").append(itemTile(item));
+    }
+    if (!filtered.length) {
+      const message = items.length ? "No items match your filters." : "This character has no equipment or cargo.";
+      const cell = node("td", "hint", message);
+      cell.colSpan = 3;
+      const row = node("tr");
+      row.append(cell);
+      $("#inventory-items").append(row);
+      $("#inventory-gallery").append(node("p", "hint", message));
+    }
+  $("#inventory-list").hidden = inventoryView !== "list";
+  $("#inventory-gallery").hidden = inventoryView !== "gallery";
+  for (const view of ["list", "gallery"]) {
+    $(`#inventory-${view}-view`).setAttribute("aria-pressed", String(inventoryView === view));
+  }
+}
+
+$("#inventory-search").oninput = renderInventoryItems;
+$("#inventory-type").onchange = renderInventoryItems;
+for (const view of ["list", "gallery"]) {
+  $(`#inventory-${view}-view`).onclick = () => { inventoryView = view; renderInventoryItems(); };
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("#inventory-tooltip").hidden = true;
+});
+window.addEventListener("scroll", () => { $("#inventory-tooltip").hidden = true; }, true);
+$("#refresh-inventory").onclick = loadInventory;
+
+$("#display-resolution").onchange = () => { displayDirty = true; };
+$("#display-mode").onchange = () => { displayDirty = true; renderDisplay(); };
+$("#display-form").onsubmit = (event) => {
+  event.preventDefault();
+  if ($("#save-display").disabled) {
+    notify($("#display-status").textContent);
+    return;
+  }
+  const resolution = $("#display-resolution").value;
+  const mode = $("#display-mode").value;
+  perform(async () => {
+    await action("display.save", { resolution, mode });
+    displayDirty = false;
+    render();
+    notify("Display settings saved for the next client launch. Your running game is unchanged.");
+  });
+};
+
+$("#pilot-form").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = Object.fromEntries(new FormData(form));
+  const editing = Boolean(payload.id);
+  if (!editing) delete payload.id;
+  payload.pilot_face = Number(payload.pilot_face);
+  if (pilotPictures && !pilotPictures.portraits.some((portrait) => portrait.face === payload.pilot_face)) delete payload.pilot_face;
+  if (!$("#pilot-wallet").disabled) {
+    payload.balances = {};
+    for (const key of ["spi", "cash", "mileage"]) {
+      payload.balances[key] = Number(payload[key]);
+      delete payload[key];
+    }
+  }
+  perform(async () => {
+    await action("pilot.save", payload);
+    fillPilot(null);
+    notify(editing ? "Pilot and balances saved. Changes apply on next login." : "Profile created. Use Create game pilot to create its character.");
+  });
+};
+$("#new-pilot").onclick = () => fillPilot(null);
+async function loadMissionCredits() {
+  if (!state.api_features?.includes("mission-credits")) {
+    throw new Error("Restart the dashboard after exiting the game to load mission credit controls.");
+  }
+  const policy = await request("/api/mission-credits");
+  $("#mission-credit-enabled").checked = policy.enabled;
+  $("#mission-credit-percent").value = policy.percentage;
+  $("#save-mission-credits").disabled = !policy.native_supported;
+  $("#mission-credit-status").textContent = policy.native_supported
+    ? `${policy.enabled ? "Enabled" : "Disabled"} / ${policy.percentage}%. Changes apply immediately to future completions.`
+    : "Deploy the updated native FieldServer, then restart local servers before enabling this feature.";
+}
+async function loadDestructionAuction() {
+  if (!state.api_features?.includes("destruction-auction")) {
+    throw new Error("Restart the dashboard after exiting the game to load destruction-auction controls.");
+  }
+  const auction = await request("/api/destruction-auction");
+  document.querySelectorAll("[data-auction]").forEach((input) => {
+    const value = auction.policy[input.dataset.auction];
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = value;
+  });
+  const stock = auction.stock;
+  auctionLoaded = true;
+  $("#save-destruction-auction").disabled = state.servers.state !== "stopped";
+  $("#destruction-auction-status").textContent =
+    `${stock.pending} pending / ${stock.active} active / ${stock.claimable} awaiting a winner's claim. `
+    + (auction.native_supported ? "Saved rules apply on the next local server start."
+      : "Updated native FieldServer not deployed yet; saved rules will apply after deployment and restart.");
+}
+$("#refresh-destruction-auction").onclick = () => perform(loadDestructionAuction);
+$("#destruction-auction-form").onsubmit = (event) => {
+  event.preventDefault();
+  perform(async () => {
+    const policy = Object.fromEntries([...document.querySelectorAll("[data-auction]")].map((input) =>
+      [input.dataset.auction, input.type === "checkbox" ? input.checked : Number(input.value)]));
+    await action("destruction_auction.save", policy);
+    await loadDestructionAuction();
+    notify("Auction rules saved. Start local servers to apply them.");
+  });
+};
+$("#refresh-mission-credits").onclick = () => perform(loadMissionCredits);
+$("#mission-credit-form").onsubmit = (event) => {
+  event.preventDefault();
+  perform(async () => {
+    await action("mission_credits.save", {
+      enabled: $("#mission-credit-enabled").checked,
+      percentage: Number($("#mission-credit-percent").value),
+    });
+    await loadMissionCredits();
+    notify("Mission credit policy saved. Existing SPI and XP rewards are unchanged.");
+  });
+};
+$("#refresh-market").onclick = () => perform(async () => {
+  const market = await request("/api/market");
+  $("#market-status").textContent = !market.installed ? "Market migration is not installed yet. Start the updated local servers first."
+    : `${market.enabled ? "Automatic stock enabled" : "Automatic stock disabled"} / ${market.stock_per_nation} target listings per nation / ${market.cash_spi_rate} SPI per native cash-price unit. `
+      + (market.nations.length ? market.nations.map((entry) =>
+        `${entry.nation === 2 ? "BCU" : "ANI"}: ${entry.listings} listings; next expiry ${new Date(entry.next_expiry).toLocaleString()}`).join(" / ")
+        : "No active generated listings yet; the native worker stocks them at startup.");
+});
+
+$("#world-form").addEventListener("input", (event) => {
+  worldDirty = true;
+  const multiplier = event.target.dataset.multiplier;
+  if (multiplier) $(`#${multiplier}`).value = event.target.value;
+  syncMultiplierSliders();
+});
+$("#world-type").onchange = rateMode;
+$("#world-form").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = Object.fromEntries(new FormData(form));
+  if (!payload.id) delete payload.id;
+  payload.port = Number(payload.port);
+  payload.rates = {};
+  for (const key of ["experience", "drops", "spi"]) {
+    payload.rates[key] = payload.kind === "remote" ? 1 : Number(form.elements.namedItem(key).value);
+    delete payload[key];
+  }
+  payload.npc = {};
+  for (const key of ["respawn_speed", "population"]) {
+    payload.npc[key] = payload.kind === "remote" ? 1 : Number(form.elements.namedItem(key).value);
+    delete payload[key];
+  }
+  if (payload.npc.population > (state.npc_limits?.population ?? 2)) {
+    notify($("#npc-update-status").textContent);
+    return;
+  }
+  perform(async () => {
+    await action("world.save", payload);
+    fillWorld(state.worlds.find((entry) => entry.id === state.selected_world));
+    notify("World settings saved. NPC spawning applies on the next local server start; XP/drop/SPI presets have not been applied.");
+  });
+};
+
+$("#new-world").onclick = () => {
+  if (worldDirty && !confirm("Discard unsaved world settings?")) return;
+  const current = state.worlds.find((entry) => entry.id === state.selected_world);
+  fillWorld({ ...current, id: "", name: "", kind: "remote", rates: { experience: 1, drops: 1, spi: 1 } });
+  worldDirty = true;
+  $("#world-name").focus();
+};
+
+$("#pilot-select").onchange = (event) => {
+  const value = event.target.value || null;
+  perform(() => action("select", { selected_pilot: value }));
+};
+$("#world-select").onchange = (event) => {
+  if (worldDirty && !confirm("Discard unsaved world settings?")) { render(); return; }
+  const value = event.target.value;
+  worldDirty = false;
+  perform(() => action("select", { selected_world: value }));
+};
+$("#refresh").onclick = () => perform(async () => {
+  state = await request("/api/state");
+  render();
+  notify("Package checks refreshed. Restart the panel after installing SQL Server to redetect services.");
+});
+$("#shutdown").onclick = () => {
+  if (!confirm("Stop the local control panel? Its managed local game servers will be shut down first.")) return;
+  perform(async () => {
+    await request("/api/shutdown", {});
+    panelClosed = true;
+    clearTimeout(pollTimer);
+    clearTimeout(installationTimer);
+    document.body.replaceChildren(node("main", "closed", "OpenRivals panel stopped. You can close this window."));
+  });
+};
+window.addEventListener("hashchange", route);
+route();
+perform(async () => {
+  state = await request("/api/state");
+  render();
+  if (state.game.ready) {
+    if (state.api_features?.includes("pilot-options")) await loadPilotPictures();
+    if (state.api_features?.includes("mission-credits")) await loadMissionCredits();
+    if (state.api_features?.includes("destruction-auction")) await loadDestructionAuction();
+  }
+});

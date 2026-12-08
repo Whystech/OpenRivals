@@ -1,0 +1,268 @@
+import copy
+import json
+import struct
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from openrivals.multiplayer import AwayPilot, HostedPilots
+from openrivals.client import encode_packet
+from openrivals.cooperative_runtime import CooperativeRuntime
+from openrivals.native_save import NativeSaveError
+from openrivals.peer_transport import PeerClient, PeerServer, Tunnel
+from openrivals.portable_saves import PortableSaves
+from openrivals.save_checkpoints import CheckpointStore
+from openrivals.storage import Store, ValidationError, atomic_json_write, extended_path
+from tests.test_portable_saves import fixture
+from tests.test_client import Connection
+
+
+class MultiplayerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.profile, self.schema, self.payload = fixture()
+        self.sql = copy.deepcopy(self.payload)
+        store = Store(self.root / "player" / "settings.json")
+        store.import_pilot(self.profile)
+        database = Mock()
+        database.query.return_value = [self.schema]
+        self.saves = PortableSaves(database, store, self.root / "player" / "saves", Mock())
+        self.saves._snapshot = lambda profile: copy.deepcopy(self.sql)
+        self.saves._apply = Mock(side_effect=self.apply)
+        self.host_saves = Mock()
+        self.host_saves.database.login_identity.return_value = {"account": "guest", "password_hash": "1" * 32}
+        self.host_saves.install_guest.side_effect = lambda cp, shadow: {**cp["payload"]["profile"], "id": shadow}
+        self.host_saves.live_payload.side_effect = lambda profile: copy.deepcopy(self.payload)
+        self.host = HostedPilots(self.root / "host", self.host_saves, {"build": 1})
+        self.invite = "f" * 64
+
+        def dispatch(operation, token, data):
+            if operation == "join":
+                if token != self.invite:
+                    raise ValidationError("Invalid invitation")
+                return self.host.join(data)
+            if operation == "ack":
+                return self.host.acknowledge(token, data["checkpoint"])
+            if operation == "checkpoint":
+                return self.host.checkpoint(token, data["expected"])
+            if operation == "leave":
+                return self.host.close(token)
+            raise ValidationError("Unknown operation")
+
+        self.server = PeerServer(("127.0.0.1", 0), self.root / "tls", dispatch)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.close_server)
+        self.invitation = {"address": "127.0.0.1", "port": self.server.server_address[1],
+                           "fingerprint": self.server.fingerprint, "token": self.invite}
+        self.away = AwayPilot(self.root / "player" / "multiplayer", self.saves, Mock(), {"build": 1})
+        self.away.start_worker = Mock()
+
+    def close_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def apply(self, checkpoint, columns):
+        self.sql = copy.deepcopy(checkpoint["payload"])
+
+    def join(self):
+        self.away.join(self.profile["id"], self.invitation)
+        return self.away.read()
+
+    def test_real_tls_join_periodic_receipt_leave_and_newer_solo_return(self):
+        record = self.join()
+        self.assertNotEqual(self.host.records[record["session"]]["shadow_id"], self.profile["id"])
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 81
+        self.away.sync()
+        head = self.saves.history.head(self.profile["id"])
+        self.assertEqual(head["payload"]["tables"]["td_Store"][0]["CurrentCount"], 81)
+        self.assertEqual(self.host.records[record["session"]]["acked"], head["id"])
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 37)
+        self.away.leave()
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 81)
+        self.assertFalse(self.away.status()["active"])
+        self.sql["tables"]["td_Store"][0]["CurrentCount"] = 123
+        self.join()
+        self.assertEqual(self.host_saves.install_guest.call_args.args[0]["payload"]["tables"]["td_Store"][0]["CurrentCount"], 123)
+
+    def test_long_hosted_checkpoint_paths_survive_host_restart(self):
+        with tempfile.TemporaryDirectory(dir=extended_path(self.root)) as directory:
+            self.host.directory = Path(directory) / ("nested-save-root-" * 8)
+            record = self.join()
+            self.payload["tables"]["td_Store"][0]["CurrentCount"] = 82
+            self.away.sync()
+            restarted = HostedPilots(self.host.directory, self.host_saves, {"build": 1})
+            head = restarted.history(record).head(self.profile["id"])
+            self.assertEqual(head["payload"]["tables"]["td_Store"][0]["CurrentCount"], 82)
+            self.assertEqual(restarted.records[record["session"]]["acked"], head["id"])
+
+    def test_malformed_uploaded_profile_is_rejected_before_provisioning(self):
+        checkpoint = CheckpointStore(self.root / "malformed").commit(
+            self.profile["id"], {"profile": []}, expected_head=None)
+        with self.assertRaisesRegex(ValidationError, "profile"):
+            self.host.join({"checkpoint": checkpoint, "owner": "0" * 64, "nonce": "1" * 32,
+                            "compatibility": {"build": 1}})
+        self.host_saves.install_guest.assert_not_called()
+
+    def test_disk_failure_never_acks_and_retries_the_identical_host_checkpoint(self):
+        record = self.join()
+        original = record["expected"]
+        def write(path, *args, **kwargs):
+            if path == self.away.pending:
+                raise OSError("disk full")
+            return atomic_json_write(path, *args, **kwargs)
+
+        with patch("openrivals.multiplayer.atomic_json_write", side_effect=write):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.away.sync()
+        self.assertEqual(self.host.records[record["session"]]["acked"], original)
+        pending = self.host.history(record).head(self.profile["id"])
+        self.away.sync()
+        self.assertEqual(self.saves.history.head(self.profile["id"])["id"], pending["id"])
+        self.assertEqual(self.host.records[record["session"]]["acked"], pending["id"])
+        self.assertEqual(self.host_saves.live_payload.call_count, 1)
+
+    def test_join_worker_receives_and_acknowledges_progress_without_manual_sync(self):
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 86
+        self.away.start_worker = AwayPilot.start_worker.__get__(self.away)
+        self.away.stop_event = Mock()
+        self.away.stop_event.wait.side_effect = (False, True)
+        with patch("openrivals.multiplayer.time.monotonic", return_value=0):
+            record = self.join()
+            self.away.worker.join(timeout=10)
+        self.assertFalse(self.away.worker.is_alive())
+        head = self.saves.history.head(self.profile["id"])
+        self.assertEqual(head["payload"]["tables"]["td_Store"][0]["CurrentCount"], 86)
+        self.assertEqual(self.host.records[record["session"]]["acked"], head["id"])
+        self.assertEqual(self.away.stop_event.wait.call_args_list[1].args, (240,))
+
+    def test_crash_after_local_head_publication_recovers_before_ack(self):
+        record = self.join()
+        with patch.object(self.saves, "_baseline", side_effect=OSError("crash")):
+            with self.assertRaises(OSError):
+                self.away.sync()
+        self.assertTrue(self.away.pending.exists())
+        self.assertEqual(self.host.records[record["session"]]["acked"], record["expected"])
+        restarted = AwayPilot(self.away.directory, self.saves, Mock(), {"build": 1})
+        restarted.start_worker = Mock()
+        restarted.resume()
+        restarted.sync()
+        self.assertFalse(restarted.pending.exists())
+        self.assertEqual(self.host.records[record["session"]]["acked"],
+                         self.saves.history.head(self.profile["id"])["id"])
+
+    def test_host_crash_and_offline_return_use_only_locally_received_progress(self):
+        record = self.join()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 90
+        self.away.sync()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 999
+        self.host.checkpoint(record["session"], self.away.read()["expected"])
+        self.away.leave(disconnected=True)
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 90)
+        self.assertIn("Unreceived", self.away.notice)
+        restarted_host = HostedPilots(self.root / "host", self.host_saves, {"build": 1})
+        self.assertEqual(restarted_host.records[record["session"]]["acked"],
+                         self.saves.history.head(self.profile["id"])["id"])
+
+    def test_local_changes_and_other_owner_cannot_be_overwritten(self):
+        record = self.join()
+        self.sql["tables"]["td_Store"][0]["CurrentCount"] += 1
+        with self.assertRaisesRegex(ValidationError, "solo progress"):
+            self.away.sync()
+        self.assertEqual(self.host.records[record["session"]]["acked"], record["expected"])
+        seed = self.saves.history.head(self.profile["id"])
+        with self.assertRaisesRegex(ValidationError, "ownership"):
+            self.host.join({"checkpoint": seed, "owner": "0" * 64, "nonce": "1" * 32,
+                            "compatibility": {"build": 1}})
+        with self.assertRaisesRegex(ValidationError, "away"):
+            self.away.require_home()
+
+    def test_wrong_certificate_never_sends_player_data_and_join_retry_is_idempotent(self):
+        peer = PeerClient("127.0.0.1", self.server.server_address[1], "0" * 64, self.invite)
+        with self.assertRaisesRegex(ValidationError, "certificate changed"):
+            peer.request("join", {"secret": "not transmitted"})
+        self.assertEqual(self.host.records, {})
+        record = self.join()
+        seed = self.saves.history.head(self.profile["id"])
+        repeated = self.host.join({"checkpoint": seed, "owner": record["owner"], "nonce": record["nonce"],
+                                  "compatibility": {"build": 1}})
+        self.assertEqual(repeated["session"], record["session"])
+        self.assertEqual(self.host_saves.install_guest.call_count, 1)
+
+    def test_normal_logout_captures_before_native_disconnect_and_returns_final_checkpoint(self):
+        record = self.join()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 777
+        self.host.before_logout(record["session"])
+        self.host_saves.live_payload.side_effect = NativeSaveError("offline", "disconnected")
+        self.away.leave()
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 777)
+        self.assertEqual(self.host.records[record["session"]]["stage"], "closed")
+
+    def test_failed_final_commit_is_explicit_and_never_looks_like_successful_return(self):
+        record = self.join()
+        self.host_saves.live_payload.side_effect = NativeSaveError("flush_failed", "injected SQL error")
+        with self.assertRaises(NativeSaveError):
+            self.host.before_logout(record["session"])
+        with self.assertRaisesRegex(ValidationError, "Final native checkpoint failed"):
+            self.away.leave()
+        self.assertTrue(self.away.status()["active"])
+        self.saves._apply.assert_not_called()
+        self.away.leave(disconnected=True)
+        self.assertFalse(self.away.status()["active"])
+
+    def test_logout_preserves_final_progress_behind_an_unacknowledged_checkpoint(self):
+        record = self.join()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 50
+        self.host.checkpoint(record["session"], record["expected"])
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 100
+        self.host.before_logout(record["session"])
+        self.host_saves.live_payload.side_effect = NativeSaveError("offline", "disconnected")
+        restarted = HostedPilots(self.host.directory, self.host_saves, {"build": 1})
+        self.host = restarted
+        self.away.leave()
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 100)
+        self.assertEqual(self.host.records[record["session"]]["stage"], "closed")
+
+
+class PlayerTransportTests(unittest.TestCase):
+    def test_native_logout_is_checkpointed_before_forwarding_and_monitor_role_is_refused(self):
+        key = bytes(range(128))
+        order = []
+        tunnel = Tunnel(15103, Mock(), Mock(), key, lambda: order.append("checkpoint"))
+        preceding = encode_packet(struct.pack("<H", 0x3103), key, 3)
+        packet = encode_packet(struct.pack("<H", 0x220A) + b"\0", key, 3)
+        native = Mock()
+        native.sendall.side_effect = lambda value: order.append("forward")
+        with self.assertRaises(ConnectionError):
+            tunnel.forward(Connection([preceding + packet]), native)
+        self.assertEqual(order, ["forward", "checkpoint", "forward"])
+        self.assertEqual(native.sendall.call_args_list[-1].args, (packet,))
+        monitor = encode_packet(struct.pack("<H", 0x1800), key, 3)
+        with patch("openrivals.peer_transport.socket.create_connection") as connect:
+            with self.assertRaisesRegex(ValidationError, "original player login"):
+                tunnel.run(Connection([monitor]))
+            connect.assert_not_called()
+        for port in (14333, 8078, 15102, 15104):
+            with self.subTest(port=port), self.assertRaises(ValidationError):
+                Tunnel(port, Mock(), Mock(), key)
+
+    def test_client_exit_automatically_restores_the_away_save_or_reports_recovery(self):
+        runtime = CooperativeRuntime.__new__(CooperativeRuntime)
+        runtime.away = Mock()
+        runtime.away.read.return_value = {"nonce": "session"}
+        runtime.client = Mock()
+        runtime.client.snapshot.side_effect = [{"state": "running"}, {"state": "exited"}]
+        runtime.leave = Mock()
+        with patch("openrivals.cooperative_runtime.time.sleep"):
+            runtime._watch_client("session")
+        runtime.leave.assert_called_once()
+        runtime.client.snapshot.side_effect = [{"state": "running"}, {"state": "failed"}]
+        runtime.leave.side_effect = OSError("host unavailable")
+        with patch("openrivals.cooperative_runtime.time.sleep"):
+            runtime._watch_client("session")
+        self.assertIn("host unavailable", runtime.away.error)
