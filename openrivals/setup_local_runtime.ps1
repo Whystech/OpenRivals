@@ -30,6 +30,11 @@ try {
             throw "Missing bundled executable: $($program.Name)"
         }
     }
+    foreach ($library in @('System32\d3dx9_43.dll','SysWOW64\d3dx9_43.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot $library) -PathType Leaf)) {
+            throw 'Install the packaged Microsoft legacy DirectX runtime using dashboard setup.'
+        }
+    }
     if (@(Get-NetFirewallProfile | Where-Object { -not $_.Enabled }).Count) {
         throw 'All Windows Firewall profiles must be enabled before starting the bundled servers.'
     }
@@ -42,6 +47,15 @@ try {
             throw 'This explicit setup operation requires administrator approval.'
         }
         if (-not $FirewallOnly) {
+            $seeds = Join-Path $root 'runtime\Server46\DB'
+            if (-not (Test-Path -LiteralPath $seeds -PathType Container)) {
+                throw 'Missing packaged seed backup directory.'
+            }
+            if ((Get-Item -LiteralPath $seeds).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'The packaged seed directory cannot be a reparse point.'
+            }
+            & icacls.exe $seeds /grant 'NT SERVICE\MSSQL$OPENRIVALS:(OI)(CI)RX' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant SQL read access to packaged seed backups.' }
             New-Item -ItemType Directory -Path $private -Force | Out-Null
             $grants = @("*$($identity.User.Value):(OI)(CI)F", '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
             & icacls.exe $private /inheritance:r /grant:r $grants | Out-Null

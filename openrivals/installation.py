@@ -13,8 +13,8 @@ not the small web/downloader bootstrap. The fixed helper checks its signature
 at ROOT\\installers\\SQLEXPR_x64_ENU.exe during automatic discovery and again
 after UAC before execution. An existing stopped instance requires explicit
 approval for a helper-only service start before any database inspection.
-A packaged, Python-free bootstrap and fresh-VM acceptance are
-separate integration work; this module does not claim either is complete.
+The full private release supplies the Python-free file installer and offline
+media. Fresh-VM acceptance remains separate; this module does not claim it.
 """
 
 from contextlib import contextmanager, nullcontext

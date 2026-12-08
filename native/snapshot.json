@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "upstream": "https://github.com/234523413432634/ACE46.git",
+  "base_commit": "a7873914a30c04009b7361c74f4a7297ac7f63f8",
+  "files": {
+    "added/Common/OpenRivalsMapMonitor.h": "541e147518de004571aa8e5e90e1d9b0bf4562f00ba6339e51e87e092d312f6a",
+    "added/Common/OpenRivalsNativeSave.h": "97e427e29cd3393e58be75770a86cdbfbad1e1bdd69c1e3785262a15d6db563d",
+    "added/Common/OpenRivalsNativeSaveODBC.h": "eb91f4dfa4edec88555ebd6473ba6e5b9f6cfd441f7d743a4da3c44cd3363e0b",
+    "added/Common/OpenRivalsNpcRates.h": "d8a2afb056046b93955082574bc0184447e095396dc425883b6d635bc71a68ce",
+    "added/Server/GameServer/FieldServer/Main/OpenRivalsDestroyAuction.h": "dd6a24c29fa3f66804f7f11092645034bbaaa48cea671d5d4667534cde968802",
+    "added/Server/GameServer/FieldServer/Main/OpenRivalsNativeSaveDB.inl": "5a576e8207421f83560828e19ca4dc40b93976dce56f697a57f4c4ca6fcaa249",
+    "added/Server/GameServer/FieldServer/Main/OpenRivalsNativeSaveMonitor.inl": "467ea594709a62fb4135db281a8720cda5e537cdcf79e7dfde1b57366fe89219",
+    "added/Server/GameServer/FieldServer/Main/OpenRivalsNativeSaveOperation.h": "a81c82fca5aa6e6ec8c4411cfddac80c019bfeb18b952d177e84182affbe7ed6",
+    "changes.patch": "7fba1c0698c790c2446c5f651536b5f4bda0d25688d30e650359a5b005512201"
+  },
+  "deployed_servers": {
+    "PreServer": "f5ec093b9519c21b71528f1dd8823d9fa52a37525874db5b9cddc30a04578ed9",
+    "LogServer": "de68a269120c07eb91a05e5b55a960d429aad1ffbdaa9395c7657dc931002c89",
+    "IMServer": "e9dc21149fe937eb76acd6545ab516bf4d7971da3b56c58f6ebea61d142c22ae",
+    "FieldServer": "4c33ff6d32ef91a609f5ba618c46223e0b730f04459e0cca2f8f2b4a54bf1d36",
+    "NPCServer": "71ce9291f8e0d1fa04fefa87878eb031030683490c5680d0744983e510f70d8b"
+  },
+  "client": "The original deployed client is unchanged; the patch also preserves the undeployed Alt-handling candidate.",
+  "restore": "Check out base_commit, apply changes.patch using git apply, then copy added/ over the source tree."
+}

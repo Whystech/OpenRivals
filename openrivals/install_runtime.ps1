@@ -101,14 +101,55 @@ function Open-VerifiedMedia([string]$Path) {
         }
         $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($media)
         if ($version.ProductMajorPart -ne 16 -or $version.ProductName -notlike '*SQL Server*' -or
-            $version.OriginalFilename -notmatch '^SQLEXPR(?:_x64(?:_[A-Za-z]+)?)?\.exe$' -or
-            $version.FileDescription -notlike '*Express*') {
+            $version.OriginalFilename -notmatch '^(?:SQLEXPR(?:_x64(?:_[A-Za-z]+)?)?|boxstub_sql)\.exe$' -or
+            $version.FileDescription -notlike '*Express*' -or (Get-Item -LiteralPath $media).Length -lt 100MB) {
             throw 'Use the full offline SQL Server 2022 Express SQLEXPR engine installer, not a downloader or another edition.'
         }
         return @{Path=$media; Handle=$handle}
     } catch {
         $handle.Dispose()
         throw
+    }
+}
+
+function Install-LegacyDirectX {
+    $libraries = @((Join-Path $env:SystemRoot 'System32\d3dx9_43.dll'),
+        (Join-Path $env:SystemRoot 'SysWOW64\d3dx9_43.dll'))
+    if (@($libraries | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -eq 0) { return }
+    $media = Assert-LocalFile (Join-Path $root 'installers\directx_Jun2010_redist.exe')
+    $handle = [IO.File]::Open($media, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $temporary = $null
+    $setupHandle = $null
+    try {
+        $signature = Get-AuthenticodeSignature -LiteralPath $media
+        $expected = '053f76dcbb28802e23341b6a787e3b0791c0fa5c8d4d011b1044172dbf89c73b'
+        if ($signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)' -or
+            (Get-FileHash -LiteralPath $media -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'The packaged Microsoft DirectX offline runtime failed verification.'
+        }
+        $temporary = Join-Path ([IO.Path]::GetTempPath()) ('OpenRivalsDirectX-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $temporary | Out-Null
+        $extractor = Start-Process -FilePath $media -ArgumentList @('/Q',"/T:`"$temporary`"") -Wait -PassThru
+        if ($extractor.ExitCode -ne 0) { throw 'DirectX offline extraction failed.' }
+        $setup = Assert-LocalFile (Join-Path $temporary 'DXSETUP.exe')
+        $setupHandle = [IO.File]::Open($setup, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $signature = Get-AuthenticodeSignature -LiteralPath $setup
+        if ($signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw 'The extracted Microsoft DirectX setup failed signature verification.'
+        }
+        $process = Start-Process -FilePath $setup -WorkingDirectory $temporary -ArgumentList @('/silent') -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw 'DirectX runtime installation failed.' }
+        if (@($libraries | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count) {
+            throw 'The required DirectX helper libraries are still missing.'
+        }
+    } finally {
+        if ($null -ne $setupHandle) { $setupHandle.Dispose() }
+        $handle.Dispose()
+        if ($null -ne $temporary -and (Test-Path -LiteralPath $temporary)) {
+            Remove-Item -LiteralPath $temporary -Recurse -Force
+        }
     }
 }
 
@@ -189,6 +230,7 @@ try {
         if ($exitCode -ne 0 -or -not (Get-Instance)) { throw 'SQL offline engine setup did not complete.' }
     }
     if (Test-Busy) { throw 'Game or native servers started during setup.' }
+    Install-LegacyDirectX
     # Critical no-op path: never restart SQL or reapply policy on a ready machine.
     if (-not (Test-SystemReady)) {
         if ((Invoke-GuardedSetup 'Apply') -ne 0) { throw 'Guarded SQL/firewall setup failed.' }
@@ -198,6 +240,6 @@ try {
     exit 0
 } catch {
     # Deliberately do not print exception text, paths, SQL output or credentials.
-    [Console]::Error.WriteLine('OpenRivals system setup failed. Check offline SQL media, UAC, Windows Firewall and the dedicated OPENRIVALS instance.')
+    [Console]::Error.WriteLine('OpenRivals system setup failed. Check offline SQL/DirectX media, UAC, Windows Firewall and the dedicated OPENRIVALS instance.')
     exit 1
 }

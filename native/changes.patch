@@ -1,0 +1,2262 @@
+diff --git a/Client/DataRenderLib/main/ShuttleChild.cpp b/Client/DataRenderLib/main/ShuttleChild.cpp
+index 5e68388..56fb2b3 100644
+--- a/Client/DataRenderLib/main/ShuttleChild.cpp
++++ b/Client/DataRenderLib/main/ShuttleChild.cpp
+@@ -7617,7 +7617,15 @@ void CShuttleChild::Move_Air(float fElapsedTime)	//void CShuttleChild::Move_B_Ge
+ 		// 롤링 시스템 사용시 마우스 움직임을 막는다.
+ 		// 2010. 12. 06. by jskim 윈도우 비활성화 일때 마우스 처리 안하게 함.
+ 		//if(!m_bMouseMoveLock)
+-		if(!m_bMouseMoveLock && g_pD3dApp->m_bHasFocus)
++		const BOOL bAltHeld = g_pD3dApp->m_pKeyBoard->GetAsyncKeyState(DIK_LMENU)
++			|| g_pD3dApp->m_pKeyBoard->GetAsyncKeyState(DIK_RMENU);
++		if(bAltHeld)
++		{
++			m_fCurrentAngle = 0.0f;
++			m_fCurrentSideRate = 0.0f;
++			m_fSideRate = 0.0f;
++		}
++		if(!bAltHeld && !m_bMouseMoveLock && g_pD3dApp->m_bHasFocus)
+ 		// end 2010. 12. 06. by jskim 윈도우 비활성화 일때 마우스 처리 안하게 함.
+ 		{
+ 			D3DXMATRIX  matTemp;
+diff --git a/Client/ProjectAtum.sln b/Client/ProjectAtum.sln
+index 4611185..730f11c 100644
+--- a/Client/ProjectAtum.sln
++++ b/Client/ProjectAtum.sln
+@@ -14,17 +14,26 @@ EndProject
+ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "InterfaceLib", "InterfaceLib\InterfaceLib.vcxproj", "{A73BCB65-851E-41DD-ADD9-65176CD52588}"
+ EndProject
+ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ProjectAtum", "ProjectAtum\ProjectAtum.vcxproj", "{1B1F307E-C37E-41D5-B440-F59571AB13A9}"
++	ProjectSection(ProjectDependencies) = postProject
++		{B8117508-B4C6-4D5E-B5B3-3F6402B2E919} = {B8117508-B4C6-4D5E-B5B3-3F6402B2E919}
++	EndProjectSection
+ EndProject
+ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "SkinnedMeshLib", "SkinnedMeshLib\SkinnedMeshLib.vcxproj", "{666876B8-504A-4315-B985-7B2B96D6A0F2}"
+ EndProject
+ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "SocketLib", "SocketLib\SocketLib.vcxproj", "{96F86E51-E74F-4DE2-A5B4-C26E032B3551}"
+ EndProject
++Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "baseclasses", "BaseClasses\baseclasses.vcxproj", "{B8117508-B4C6-4D5E-B5B3-3F6402B2E919}"
++EndProject
+ Global
+ 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+ 		R_Evo|x86 = R_Evo|x86
+ 		R_Evo|x64 = R_Evo|x64
+ 	EndGlobalSection
+ 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
++		{B8117508-B4C6-4D5E-B5B3-3F6402B2E919}.R_Evo|x86.ActiveCfg = Release|Win32
++		{B8117508-B4C6-4D5E-B5B3-3F6402B2E919}.R_Evo|x86.Build.0 = Release|Win32
++		{B8117508-B4C6-4D5E-B5B3-3F6402B2E919}.R_Evo|x64.ActiveCfg = Release|x64
++		{B8117508-B4C6-4D5E-B5B3-3F6402B2E919}.R_Evo|x64.Build.0 = Release|x64
+ 		{7E1BA63A-4C9A-47C1-9156-28B4B2E8DAFC}.R_Evo|x86.ActiveCfg = R_Wikigames_Eng|Win32
+ 		{7E1BA63A-4C9A-47C1-9156-28B4B2E8DAFC}.R_Evo|x86.Build.0 = R_Wikigames_Eng|Win32
+ 		{7E1BA63A-4C9A-47C1-9156-28B4B2E8DAFC}.R_Evo|x64.ActiveCfg = R_Wikigames_Eng|x64
+diff --git a/Common/AtumDBManager.h b/Common/AtumDBManager.h
+index 892bde8..3fb3ac8 100644
+--- a/Common/AtumDBManager.h
++++ b/Common/AtumDBManager.h
+@@ -525,6 +525,8 @@ enum EnumQueryType
+ 	,QT_DestroyAuction_SetClearAuctionList
+ 	// End. 2013-12-26 by bckim, 파괴 경매 시스템 
+ 	,QT_FL_LOG_BUGTRAP_ACCEPT	// 2014-01-27 by bckim, 버그 트랩	
++	,QT_OpenRivals_NativeSave
++	,QT_OpenRivals_MarketRefresh
+ };
+ 
+ struct DB_QUERY {
+diff --git a/Common/IOCP.cpp b/Common/IOCP.cpp
+index 724cc47..6ce2b15 100644
+--- a/Common/IOCP.cpp
++++ b/Common/IOCP.cpp
+@@ -1510,8 +1510,15 @@ unsigned int __stdcall ProgressBarThread(void *lpParam)
+ 		nWindowPosX, nWindowPosY, nWindowWidth, nWindowHeight, NULL, NULL, wcex.hInstance, NULL
+ 		);
+ 	if(!pIOCP->m_pbWnd) return 0;
+-	ShowWindow(pIOCP->m_pbWnd, SW_SHOW);
+-	UpdateWindow(pIOCP->m_pbWnd);
++	char managedStartup[2] = {0};
++	const bool hideManagedStartup =
++		GetEnvironmentVariableA("OPENRIVALS_PANEL_STARTUP", managedStartup, sizeof(managedStartup)) == 1
++		&& managedStartup[0] == '1';
++	if (!hideManagedStartup)
++	{
++		ShowWindow(pIOCP->m_pbWnd, SW_SHOW);
++		UpdateWindow(pIOCP->m_pbWnd);
++	}
+ 	
+ 	while (GetMessage(&msg, NULL, 0, 0))
+ 	{
+diff --git a/Common/MapChannel.cpp b/Common/MapChannel.cpp
+index 962ce3e..22c1c57 100644
+--- a/Common/MapChannel.cpp
++++ b/Common/MapChannel.cpp
+@@ -1,6 +1,7 @@
+ #include "StdAfx.h"
+ #include "MapChannel.h"
+ #include <TIME.H>
++#include "OpenRivalsNpcRates.h"
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ /// \fn			CMapChannel::CMapChannel()
+@@ -18,6 +19,8 @@ CMapChannel::CMapChannel(CMapWorkspace *i_pWorkspace,
+ 	m_MapChannelIndex.ChannelIndex	= i_nChannelIndex;
+ 	m_MapChannelIndex.MapIndex		= m_pMapProject->m_nMapIndex;
+ 	m_nMaxMonsterCountInChannel		= i_pProject->m_nMaxMonsterCount;
++	m_nMaxMonsterCountInChannel = OpenRivalsNpcPopulationLimit(m_nMaxMonsterCountInChannel,
++		MONSTER_CLIENT_INDEX_END_NUM - MONSTER_CLIENT_INDEX_START_NUM - MAX_MONSTER_COUNT_SPARE);
+ 	m_nSizemtvectorMonsterPtr		= m_nMaxMonsterCountInChannel + MAX_MONSTER_COUNT_SPARE;
+ 
+ 	m_arrMapBlock					= NULL;
+diff --git a/Server/GameServer/FieldServer/Main/AtumFieldDBManager.cpp b/Server/GameServer/FieldServer/Main/AtumFieldDBManager.cpp
+index 4e216f8..caf3d5d 100644
+--- a/Server/GameServer/FieldServer/Main/AtumFieldDBManager.cpp
++++ b/Server/GameServer/FieldServer/Main/AtumFieldDBManager.cpp
+@@ -1,4 +1,6 @@
+ #include "stdafx.h"
++#include "OpenRivalsNativeSaveOperation.h"
++#include "OpenRivalsDestroyAuction.h"
+ #include "AtumFieldDBManager.h"
+ #include "FieldIOCPSocket.h"
+ #include "FieldIOCP.h"
+@@ -16,6 +18,9 @@
+ #include "PCBangIPManager.h"
+ #include "OutPostManager.h"
+ 
++
++#include "OpenRivalsNativeSaveODBC.h"
++
+ CAtumFieldDBManager::CAtumFieldDBManager(CFieldIOCP *pFieldIOCP)
+ :CAtumDBManager(COUNT_FIELD_SERVER_DBWORKER)
+ {
+@@ -72,6 +77,7 @@ BOOL CAtumFieldDBManager::ProcessServerQuery(DB_QUERY dbquery, SQLHSTMT &hstmt,
+ 
+ 	switch(dbquery.enumQuryType)
+ 	{
++	case QT_OpenRivals_NativeSave: QP_OpenRivals_NativeSave(dbquery); return TRUE;
+ 	case QT_CreateCharacter:			QP_CreateCharacter(dbquery, hstmt);				break;
+ 	case QT_DeleteCharacter:			QP_DeleteCharacter(dbquery, hstmt);				break;
+ 	case QT_GetAccountUniqueNumber:		QP_GetAccountUniqueNumber(dbquery, hstmt);		break;
+@@ -124,6 +130,7 @@ BOOL CAtumFieldDBManager::ProcessServerQuery(DB_QUERY dbquery, SQLHSTMT &hstmt,
+ 	case QT_InsertEventItem:		QP_InsertEventItem(dbquery, hstmt);			break;
+ 	case QT_UpdateEventItemFixedPeriod:	QP_UpdateEventItemFixedPeriod(dbquery, hstmt);			break;	// 2013-02-28 by bckim, 복귀유져 버프추가
+ 	case QT_CheckCouponEvent:		QP_CheckCouponEvent(dbquery, hstmt);		break;		// 2008-01-10 by cmkwon, 아이템 이벤트 시스템에 신 쿠폰 시스템 추가 - 
++	case QT_OpenRivals_MarketRefresh: QP_OpenRivals_MarketRefresh(dbquery, hstmt); break;
+ 	case QT_GetGuildStoreItem:		QP_GetGuildStoreItem(dbquery, hstmt);		break;
+ 	case QT_UpdateGuildStoreItem:	QP_UpdateGuildStoreItem(dbquery, hstmt);	break;
+ 	case QT_InsertGuildStoreItem:	QP_InsertGuildStoreItem(dbquery, hstmt);	break;
+@@ -3530,7 +3537,7 @@ void CAtumFieldDBManager::QP_GetAllCharacterInfoByID(FIELD_DB_QUERY q, SQLHSTMT
+ }
+ 
+ // QT_SaveCharacterCriticalData
+-void CAtumFieldDBManager::QP_SaveCharacterCriticalData(FIELD_DB_QUERY q, SQLHSTMT hstmt)
++BOOL CAtumFieldDBManager::QP_SaveCharacterCriticalData(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict)
+ {
+ 	QPARAM_CHARACTER_SAVE_CRITICAL_DATA *pMsgSaveData
+ 		= (QPARAM_CHARACTER_SAVE_CRITICAL_DATA*)q.pQueryParam;
+@@ -3619,45 +3626,80 @@ void CAtumFieldDBManager::QP_SaveCharacterCriticalData(FIELD_DB_QUERY q, SQLHSTM
+ 	char tmpTimeBuf[SIZE_MAX_SQL_DATETIME_STRING];													// 2006-11-15 by cmkwon
+ 	pMsgSaveData->LastGameEndDate.GetSQLDateTimeString(tmpTimeBuf, SIZE_MAX_SQL_DATETIME_STRING);	// 2006-11-15 by cmkwon
+ 
+-	SQLBindParameter(hstmt,  1, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &pMsgSaveData->CharacterUID, 0,		&arrCB[1]);
+-	SQLBindParameter(hstmt,  2, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &pMsgSaveData->Level, 0,			&arrCB[2]);
+-	SQLBindParameter(hstmt,  3, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &pMsgSaveData->CharacterMode0, 0,	&arrCB[3]);
+-	SQLBindParameter(hstmt,  4, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsgSaveData->Experience, 0,			&arrCB[4]);
+-	SQLBindParameter(hstmt,  5, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsgSaveData->DownExperience, 0,		&arrCB[5]);
+-	SQLBindParameter(hstmt,  6, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pMsgSaveData->DownSPIOnDeath0, 0,		&arrCB[6]);		// 2006-04-10 by cmkwon
+-	SQLBindParameter(hstmt,  7, SQL_PARAM_INPUT, SQL_C_UBIGINT, SQL_BIGINT, 0, 0, &pMsgSaveData->BodyCondition, 0,		&arrCB[7]);
+-	SQLBindParameter(hstmt,  8, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &pMsgSaveData->PetLevel, 0,			&arrCB[8]);
+-	SQLBindParameter(hstmt,  9, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsgSaveData->PetExperience, 0,		&arrCB[9]);
+-	SQLBindParameter(hstmt, 10, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->Position_X, 0,			&arrCB[10]);
+-	SQLBindParameter(hstmt, 11, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->Position_Y, 0,			&arrCB[11]);
+-	SQLBindParameter(hstmt, 12, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->Position_Z, 0,			&arrCB[12]);
+-	SQLBindParameter(hstmt, 13, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->MapIndex, 0,			&arrCB[13]);
+-	SQLBindParameter(hstmt, 14, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->ChannelIndex, 0,		&arrCB[14]);
+-	SQLBindParameter(hstmt, 15, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->HP, 0,				&arrCB[15]);
+-	SQLBindParameter(hstmt, 16, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->DP, 0,				&arrCB[16]);
+-	SQLBindParameter(hstmt, 17, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->SP, 0,				&arrCB[17]);
+-	SQLBindParameter(hstmt, 18, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->EP, 0,				&arrCB[18]);
+-	SQLBindParameter(hstmt, 19, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->CurrentHP, 0,				&arrCB[19]);
+-	SQLBindParameter(hstmt, 20, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->CurrentDP, 0,				&arrCB[20]);
+-	SQLBindParameter(hstmt, 21, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->CurrentSP, 0,			&arrCB[21]);
+-	SQLBindParameter(hstmt, 22, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->CurrentEP, 0,				&arrCB[22]);
+-	SQLBindParameter(hstmt, 23, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pMsgSaveData->TotalPlayTime, 0,		&arrCB[23]);
+-	SQLBindParameter(hstmt, 24, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pMsgSaveData->GameContinueTimeInSecondOfToday, 0, &arrCB[24]);	// 2006-11-15 by cmkwon	
+-	SQLBindParameter(hstmt, 25, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, SIZE_MAX_SQL_DATETIME_STRING, 0, tmpTimeBuf, 0, &arrCB[25]);			// 2006-11-15 by cmkwon
+-	SQLBindParameter(hstmt, 26, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pMsgSaveData->PCBangTotalPlayTime, 0,		&arrCB[26]);	// 2007-06-07 by dhjin
+-	SQLBindParameter(hstmt, 27, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &pMsgSaveData->SecretInfoOption, 0,		&arrCB[27]);	// 2008-06-23 by dhjin, EP3 유저정보옵션 -
+-
+-	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0050, SQL_NTS);	// 2008-06-23 by dhjin, EP3 유저정보옵션 -
++	ret = SQLBindParameter(hstmt,  1, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &pMsgSaveData->CharacterUID, 0,		&arrCB[1]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  2, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &pMsgSaveData->Level, 0,			&arrCB[2]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  3, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &pMsgSaveData->CharacterMode0, 0,	&arrCB[3]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  4, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsgSaveData->Experience, 0,			&arrCB[4]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  5, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsgSaveData->DownExperience, 0,		&arrCB[5]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  6, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pMsgSaveData->DownSPIOnDeath0, 0,		&arrCB[6]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }		// 2006-04-10 by cmkwon
++	ret = SQLBindParameter(hstmt,  7, SQL_PARAM_INPUT, SQL_C_UBIGINT, SQL_BIGINT, 0, 0, &pMsgSaveData->BodyCondition, 0,		&arrCB[7]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  8, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &pMsgSaveData->PetLevel, 0,			&arrCB[8]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt,  9, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsgSaveData->PetExperience, 0,		&arrCB[9]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 10, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->Position_X, 0,			&arrCB[10]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 11, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->Position_Y, 0,			&arrCB[11]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 12, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->Position_Z, 0,			&arrCB[12]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 13, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->MapIndex, 0,			&arrCB[13]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 14, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->ChannelIndex, 0,		&arrCB[14]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 15, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->HP, 0,				&arrCB[15]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 16, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->DP, 0,				&arrCB[16]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 17, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->SP, 0,				&arrCB[17]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 18, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->EP, 0,				&arrCB[18]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 19, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->CurrentHP, 0,				&arrCB[19]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 20, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->CurrentDP, 0,				&arrCB[20]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 21, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &pMsgSaveData->CurrentSP, 0,			&arrCB[21]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 22, SQL_PARAM_INPUT, SQL_C_FLOAT, SQL_FLOAT, 0, 0, &pMsgSaveData->CurrentEP, 0,				&arrCB[22]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 23, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pMsgSaveData->TotalPlayTime, 0,		&arrCB[23]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }
++	ret = SQLBindParameter(hstmt, 24, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pMsgSaveData->GameContinueTimeInSecondOfToday, 0, &arrCB[24]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }	// 2006-11-15 by cmkwon	
++	ret = SQLBindParameter(hstmt, 25, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, SIZE_MAX_SQL_DATETIME_STRING, 0, tmpTimeBuf, 0, &arrCB[25]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }			// 2006-11-15 by cmkwon
++	ret = SQLBindParameter(hstmt, 26, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pMsgSaveData->PCBangTotalPlayTime, 0,		&arrCB[26]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }	// 2007-06-07 by dhjin
++	ret = SQLBindParameter(hstmt, 27, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &pMsgSaveData->SecretInfoOption, 0,		&arrCB[27]);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsgSaveData); return FALSE; }	// 2008-06-23 by dhjin, EP3 유저정보옵션 -
++
++	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0050, SQL_NTS);
++    if (strict)
++    {
++        const BOOL stored = OpenRivalsNativeSaveStatement(hstmt, ret, 2);
++        SAFE_DELETE(pMsgSaveData);
++        return stored;
++    }
++	// 2008-06-23 by dhjin, EP3 유저정보옵션 -
+ 
+ 	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO ) {
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"atum_SaveCharacterCriticalData Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		SAFE_DELETE(pMsgSaveData);
+-		return;
++		return FALSE;
+ 	}
+ 
+ 	SQLFreeStmt(hstmt, SQL_CLOSE);
+ 	SAFE_DELETE(pMsgSaveData);
++	return TRUE;
+ }
+ 
+ void CAtumFieldDBManager::QP_ChangeUnitKind(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+@@ -3785,25 +3827,35 @@ void CAtumFieldDBManager::QP_ChangeGuild(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ }
+ 
+ // QT_ChangeExp
+-void CAtumFieldDBManager::QP_ChangeExp(FIELD_DB_QUERY q, SQLHSTMT hstmt)
++BOOL CAtumFieldDBManager::QP_ChangeExp(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict)
+ {
+ 	QPARAM_CHARACTER_CHANGE_EXP *pMsg
+ 		= (QPARAM_CHARACTER_CHANGE_EXP*)q.pQueryParam;
+ 
+ 	RETCODE ret;
+ 
+-	SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &pMsg->CharacterUniqueNumber, 0, NULL);
+-	SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsg->Experience, 0, NULL);
++	ret = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &pMsg->CharacterUniqueNumber, 0, NULL);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsg); return FALSE; }
++	ret = SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_DOUBLE, SQL_FLOAT, 0, 0, &pMsg->Experience, 0, NULL);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pMsg); return FALSE; }
+ 	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0055, SQL_NTS);
++    if (strict)
++    {
++        const BOOL stored = OpenRivalsNativeSaveStatement(hstmt, ret, 1);
++        SAFE_DELETE(pMsg);
++        return stored;
++    }
++
+ 	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO && ret != SQL_NO_DATA) {
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"atum_ChangeExp Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		SAFE_DELETE(pMsg);
+-		return;
++		return FALSE;
+ 	}
+ 
+ 	SQLFreeStmt(hstmt, SQL_CLOSE);
+ 	SAFE_DELETE(pMsg);
++	return TRUE;
+ }
+ 
+ void CAtumFieldDBManager::QP_ChangeLevel(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+@@ -9077,7 +9129,7 @@ void CAtumFieldDBManager::QP_UpdateStoreItemSkillUseTime(FIELD_DB_QUERY q, SQLHS
+ }
+ 
+ // QT_UpdateItemCount
+-void CAtumFieldDBManager::QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt)
++BOOL CAtumFieldDBManager::QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict)
+ {
+ 	QPARAM_UPDATEITEMCOUNT *pRMsg = (QPARAM_UPDATEITEMCOUNT*)q.pQueryParam;
+ 
+@@ -9094,11 +9146,20 @@ void CAtumFieldDBManager::QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ 	WHERE UniqueNumber = @UniqueNumber;
+ 	GO
+ 	**************************************************************************/
+-	SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0,
++	ret = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0,
+ 					&pRMsg->ItemUniqueNumber, 0, NULL);
+-	SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0,
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pRMsg); return FALSE; }
++	ret = SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0,
+ 					&pRMsg->Count, 0, NULL);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pRMsg); return FALSE; }
+ 	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0102, SQL_NTS);
++    if (strict)
++    {
++        const BOOL stored = OpenRivalsNativeSaveStatement(hstmt, ret, 1);
++        SAFE_DELETE(pRMsg);
++        return stored;
++    }
++
+ 
+ 	if(ret == SQL_NO_DATA)
+ 	{
+@@ -9107,14 +9168,14 @@ void CAtumFieldDBManager::QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ 		q.pFieldIOCPSocket->SendErrorMessageFromFieldDB(QT_UpdateItemCount, ERR_DB_NO_SUCH_STORE_ITEM, pRMsg->ItemUniqueNumber, pRMsg->Count);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		SAFE_DELETE(pRMsg);
+-		return;
++		return FALSE;
+ 	}
+ 
+ 	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO ) {
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"atum_UpdateItemCount Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		SAFE_DELETE(pRMsg);
+-		return;
++		return FALSE;
+ 	}
+ 
+ 	// 2013-05-20 by hskim, [보안 시스템] 비정상적인 방법으로 아이템 추가 방지
+@@ -9131,6 +9192,7 @@ void CAtumFieldDBManager::QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ 
+ 	SQLFreeStmt(hstmt, SQL_CLOSE);
+ 	SAFE_DELETE(pRMsg);
++	return TRUE;
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+@@ -9369,7 +9431,7 @@ void CAtumFieldDBManager::QP_UpdateShapeItemNum(FIELD_DB_QUERY q, SQLHSTMT hstmt
+ 	SAFE_DELETE(pUpdateShapeItemNum);
+ }
+ 
+-void CAtumFieldDBManager::QP_UpdateItemUsingTimeStamp(FIELD_DB_QUERY q, SQLHSTMT hstmt)
++BOOL CAtumFieldDBManager::QP_UpdateItemUsingTimeStamp(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict)
+ {
+ 	QPARAM_UPDATE_ITEM_USINGTIMESTAMP *pItemUsingTimeStamp = (QPARAM_UPDATE_ITEM_USINGTIMESTAMP*)q.pQueryParam;
+ 
+@@ -9390,9 +9452,18 @@ void CAtumFieldDBManager::QP_UpdateItemUsingTimeStamp(FIELD_DB_QUERY q, SQLHSTMT
+ 		WHERE UniqueNumber = @UniqueNumber
+ 	GO
+ 	**************************************************************************/
+-	SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pItemUsingTimeStamp->ItemUniqueNumber, 0, NULL);
+-	SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pItemUsingTimeStamp->UsingTimeStamp1, 0, NULL);
++	ret = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pItemUsingTimeStamp->ItemUniqueNumber, 0, NULL);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pItemUsingTimeStamp); return FALSE; }
++	ret = SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pItemUsingTimeStamp->UsingTimeStamp1, 0, NULL);
++	if (strict && ret != SQL_SUCCESS) { SQLFreeStmt(hstmt, SQL_RESET_PARAMS); SAFE_DELETE(pItemUsingTimeStamp); return FALSE; }
+ 	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0106, SQL_NTS);
++    if (strict)
++    {
++        const BOOL stored = OpenRivalsNativeSaveStatement(hstmt, ret, 1);
++        SAFE_DELETE(pItemUsingTimeStamp);
++        return stored;
++    }
++
+ 
+ 	if(ret == SQL_NO_DATA)
+ 	{
+@@ -9401,18 +9472,19 @@ void CAtumFieldDBManager::QP_UpdateItemUsingTimeStamp(FIELD_DB_QUERY q, SQLHSTMT
+ 		q.pFieldIOCPSocket->SendErrorMessageFromFieldDB(QT_UpdateItemUsingTimeStamp, ERR_DB_NO_SUCH_STORE_ITEM);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		SAFE_DELETE(pItemUsingTimeStamp);
+-		return;
++		return FALSE;
+ 	}
+ 
+ 	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO ) {
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"atum_UpdateItemUsingTimeStamp Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		SAFE_DELETE(pItemUsingTimeStamp);
+-		return;
++		return FALSE;
+ 	}
+ 	SQLFreeStmt(hstmt, SQL_CLOSE);
+ 	
+ 	SAFE_DELETE(pItemUsingTimeStamp);
++	return TRUE;
+ }
+ 
+ // QT_UpdateItemRareFix
+@@ -10163,7 +10235,14 @@ void CAtumFieldDBManager::QP_UpdateQuestState(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ 	SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pParamUpdateQuest->QuestIndex, 0, NULL);
+ 	SQLBindParameter(hstmt, 3, SQL_PARAM_INPUT, SQL_C_TINYINT, SQL_TINYINT, 0, 0, &pParamUpdateQuest->QuestState, 0, NULL);
+ 	SQLBindParameter(hstmt, 4, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pParamUpdateQuest->QuestProgressTimeInSecond, 0, NULL);
+-	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0117, SQL_NTS);
++	if (pParamUpdateQuest->OpenRivalsRewardSPI > 0)
++	{
++		SQLBindParameter(hstmt, 5, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pParamUpdateQuest->OpenRivalsRewardSPI, 0, NULL);
++		SQLBindParameter(hstmt, 6, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pParamUpdateQuest->OpenRivalsQuestStart, 0, NULL);
++		ret = SQLExecDirect(hstmt, (SQLCHAR*)"{call dbo.OpenRivals_UpdateRewardQuest(?,?,?,?,?,?)}", SQL_NTS);
++	}
++	else
++		ret = SQLExecDirect(hstmt, PROCEDURE_080822_0117, SQL_NTS);
+ 
+ 	if(ret == SQL_NO_DATA)
+ 	{
+@@ -10208,7 +10287,14 @@ void CAtumFieldDBManager::QP_DeleteQuest(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ 	**************************************************************************/
+ 	SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pParamDeleteQuest->CharacterUniqueNumber, 0, NULL);
+ 	SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &pParamDeleteQuest->QuestIndex, 0, NULL);
+-	ret = SQLExecDirect(hstmt, PROCEDURE_080822_0118, SQL_NTS);
++	if (pParamDeleteQuest->OpenRivalsRewardSPI > 0)
++	{
++		SQLBindParameter(hstmt, 3, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pParamDeleteQuest->OpenRivalsRewardSPI, 0, NULL);
++		SQLBindParameter(hstmt, 4, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, &pParamDeleteQuest->OpenRivalsQuestStart, 0, NULL);
++		ret = SQLExecDirect(hstmt, (SQLCHAR*)"{call dbo.OpenRivals_DeleteRewardQuest(?,?,?,?)}", SQL_NTS);
++	}
++	else
++		ret = SQLExecDirect(hstmt, PROCEDURE_080822_0118, SQL_NTS);
+ 	if(ret == SQL_NO_DATA)
+ 	{
+ 		///////////////////////////////////////////////////////////////////////////
+@@ -21376,6 +21462,89 @@ BOOL CAtumFieldDBManager::DBLoadMarketList(CODBCStatement *i_pODBCStmt, CMarketD
+ 	SQLFreeStmt(i_pODBCStmt->m_hstmt, SQL_CLOSE);					 
+ 	return TRUE;	
+  }
++class COpenRivalsMarketStatement
++{
++	SQLHSTMT m_statement;
++public:
++	COpenRivalsMarketStatement(SQLHSTMT statement) : m_statement(statement)
++	{
++		SQLFreeStmt(m_statement, SQL_CLOSE);
++		SQLFreeStmt(m_statement, SQL_UNBIND);
++		SQLFreeStmt(m_statement, SQL_RESET_PARAMS);
++	}
++	~COpenRivalsMarketStatement()
++	{
++		SQLFreeStmt(m_statement, SQL_CLOSE);
++		SQLFreeStmt(m_statement, SQL_UNBIND);
++		SQLFreeStmt(m_statement, SQL_RESET_PARAMS);
++	}
++};
++
++void CAtumFieldDBManager::QP_OpenRivals_MarketRefresh(FIELD_DB_QUERY q, SQLHSTMT hstmt)
++{
++	COpenRivalsMarketStatement statementScope(hstmt);
++	if (m_pFieldIOCP8->m_pMarketDataManager == NULL)
++		return;
++	int lifetime = MARKET_SELLING_MINUTES;
++	SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &lifetime, 0, NULL);
++	SQLRETURN ret = SQLExecDirect(hstmt,
++		(SQLCHAR*)"IF OBJECT_ID('dbo.OpenRivals_MarketTick','P') IS NOT NULL EXEC dbo.OpenRivals_MarketTick ?", SQL_NTS);
++	if (!SQL_SUCCEEDED(ret))
++	{
++		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt, "OpenRivals market rotation failed.\n", TRUE, NULL, q);
++		SQLFreeStmt(hstmt, SQL_CLOSE);
++		return;
++	}
++	SQLSMALLINT columns = 0;
++	SQLNumResultCols(hstmt, &columns);
++	if (columns == 0)
++	{
++		SQLFreeStmt(hstmt, SQL_CLOSE);
++		return;
++	}
++	if (columns != 20)
++	{
++		g_pFieldGlobal->WriteSystemLogEX(TRUE, "[DB ERROR] OpenRivals market expected 20 columns, received %d\r\n", columns);
++		SQLFreeStmt(hstmt, SQL_CLOSE);
++		return;
++	}
++	MARKET_INFO item;
++	SQL_TIMESTAMP_STRUCT registered;
++	int gear = 0;
++	SQLLEN lengths[20];
++	memset(lengths, 0, sizeof(lengths));
++	SQLBindCol(hstmt, 1, SQL_C_SBIGINT, &item.MarketUID, 0, &lengths[0]);
++	SQLBindCol(hstmt, 2, SQL_C_SBIGINT, &item.ItemUID, 0, &lengths[1]);
++	SQLBindCol(hstmt, 3, SQL_C_LONG, &item.AccountUID, 0, &lengths[2]);
++	SQLBindCol(hstmt, 4, SQL_C_LONG, &item.CharacterUID, 0, &lengths[3]);
++	SQLBindCol(hstmt, 5, SQL_C_UTINYINT, &item.ItemKind, 0, &lengths[4]);
++	SQLBindCol(hstmt, 6, SQL_C_CHAR, item.ItemName, MARKET_ITEM_FULL_NAME, &lengths[5]);
++	SQLBindCol(hstmt, 7, SQL_C_LONG, &item.ItemNum, 0, &lengths[6]);
++	SQLBindCol(hstmt, 8, SQL_C_LONG, &item.ItemCount, 0, &lengths[7]);
++	SQLBindCol(hstmt, 9, SQL_C_LONG, &item.PrefixCodeNum, 0, &lengths[8]);
++	SQLBindCol(hstmt, 10, SQL_C_LONG, &item.SuffixCodeNum, 0, &lengths[9]);
++	SQLBindCol(hstmt, 11, SQL_C_UTINYINT, &item.EnchantCount, 0, &lengths[10]);
++	SQLBindCol(hstmt, 12, SQL_C_LONG, &item.ShapeItemNum, 0, &lengths[11]);
++	SQLBindCol(hstmt, 13, SQL_C_LONG, &item.ColorCode, 0, &lengths[12]);
++	SQLBindCol(hstmt, 14, SQL_C_UTINYINT, &item.ItemLevel, 0, &lengths[13]);
++	SQLBindCol(hstmt, 15, SQL_C_LONG, &gear, 0, &lengths[14]);
++	SQLBindCol(hstmt, 16, SQL_C_TIMESTAMP, &registered, 0, &lengths[15]);
++	SQLBindCol(hstmt, 17, SQL_C_UTINYINT, &item.MoneyType, 0, &lengths[16]);
++	SQLBindCol(hstmt, 18, SQL_C_LONG, &item.Price, 0, &lengths[17]);
++	SQLBindCol(hstmt, 19, SQL_C_UTINYINT, &item.MarketState, 0, &lengths[18]);
++	SQLBindCol(hstmt, 20, SQL_C_UTINYINT, &item.MarketItemInfl, 0, &lengths[19]);
++	while (SQL_SUCCEEDED(ret = SQLFetch(hstmt)))
++	{
++		item.ItemGear = (USHORT)gear;
++		item.RegistTime = registered;
++		m_pFieldIOCP8->m_pMarketDataManager->SynchronizeServerMarket(item);
++	}
++	if (ret != SQL_NO_DATA)
++		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt, "OpenRivals market fetch failed.\n", TRUE, NULL, q);
++	SQLFreeStmt(hstmt, SQL_CLOSE);
++	SQLFreeStmt(hstmt, SQL_UNBIND);
++}
++
+ #include "AceOnlineSQL.h"
+ void CAtumFieldDBManager::QP_Market_ItemRegistration(FIELD_DB_QUERY q, SQLHSTMT hstmt)		// 등록			
+ {
+@@ -21577,7 +21746,7 @@ void CAtumFieldDBManager::QP_Market_ItemRegistration(FIELD_DB_QUERY q, SQLHSTMT
+ 	return;
+ }
+ 
+-void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 구매
++void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 占쏙옙占쏙옙
+ {
+ 	SQLLEN	arrCB[20] = {SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,		SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,
+ 								SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,		SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS};
+@@ -21585,6 +21754,7 @@ void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 
+ 	CFieldIOCPSocket *pFieldIOCPSocket	= q.pFieldIOCPSocket;
+ 	MARKET_INFO *tmpMarketInfo = (MARKET_INFO*)q.pQueryParam;
+ 
++	COpenRivalsMarketStatement statementScope(hstmt);
+ 	if (NULL == pFieldIOCPSocket || NULL == tmpMarketInfo || NULL == m_pFieldIOCP8->m_pMarketDataManager)
+ 	{
+ 		pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_DB_QUERY_ERROR, 101);
+@@ -21594,8 +21764,30 @@ void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 
+ 	}
+ 
+ 	BYTE bIsCountableAndHaveItem = (BYTE)q.nGeneralParam1;		// 카운터블 아이템이고 이미 소유 하고 있으면 
++	// Requests can wait behind other purchases. Recheck under the inventory lock.
++	mt_auto_lock buyerItems(&pFieldIOCPSocket->m_ItemManager.m_mapItemGeneral);
++	ITEM *purchaseItem = m_pFieldIOCP8->GetItemInfo(tmpMarketInfo->ItemNum);
++	ITEM_GENERAL *money = pFieldIOCPSocket->m_ItemManager.GetFirstItemGeneralByItemNum(MONEY_ITEM_NUMBER, ITEM_IN_CHARACTER);
++	ITEM_GENERAL *stack = pFieldIOCPSocket->m_ItemManager.GetFirstItemGeneralByItemNum(tmpMarketInfo->ItemNum, ITEM_IN_CHARACTER);
++	bIsCountableAndHaveItem = purchaseItem != NULL && IS_COUNTABLE_ITEM(purchaseItem->Kind) && stack != NULL;
++	ATUM_DATE_TIME purchaseTime(TRUE);
++	if (purchaseItem == NULL || tmpMarketInfo->Price <= 0
++		|| tmpMarketInfo->MarketState != MARKET_STATE_SELL
++		|| purchaseTime.GetTimeDiffTimeInMinutes(tmpMarketInfo->RegistTime) > MARKET_SELLING_MINUTES
++		|| (tmpMarketInfo->MoneyType == MARKET_MONEY_TYPE_SPI && (money == NULL || money->CurrentCount < tmpMarketInfo->Price))
++		|| (tmpMarketInfo->MoneyType == MARKET_MONEY_TYPE_WP && pFieldIOCPSocket->m_character.WarPoint < tmpMarketInfo->Price)
++		|| (bIsCountableAndHaveItem && (INT64)stack->CurrentCount + tmpMarketInfo->ItemCount > MAX_ITEM_COUNTS)
++		|| (!bIsCountableAndHaveItem && pFieldIOCPSocket->m_ItemManager.GetInventoryItemCounts() >= pFieldIOCPSocket->m_ItemManager.GetMaxInventoryCount()))
++	{
++		pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 108);
++		SAFE_DELETE(tmpMarketInfo);
++		SQLFreeStmt(hstmt, SQL_CLOSE);
++		return;
++	}		// 카占쏙옙占싶븝옙 占쏙옙占쏙옙占쏙옙占싱곤옙 占싱뱄옙 占쏙옙占쏙옙 占싹곤옙 占쏙옙占쏙옙占쏙옙
+ 	int tmBuyerCharUID		= pFieldIOCPSocket->m_character.CharacterUniqueNumber;
+ 	int tmBuyerAccountUID	= pFieldIOCPSocket->m_character.AccountUniqueNumber;
++	UID64_t mergeItemUID = bIsCountableAndHaveItem ? stack->UniqueNumber : 0;
++	UID64_t moneyItemUID = money != NULL ? money->UniqueNumber : 0;
+ 	
+ 	SQLBindParameter(hstmt,1,SQL_PARAM_INPUT, SQL_C_SBIGINT	,SQL_BIGINT, 0, 0, &(tmpMarketInfo->MarketUID), 0, NULL);		// 마켓거래 고유번호 
+ 	SQLBindParameter(hstmt,2,SQL_PARAM_INPUT, SQL_C_SBIGINT	,SQL_BIGINT, 0, 0, &(tmpMarketInfo->ItemUID), 0, NULL);		// 마켓에 등록된 아이템 UID 
+@@ -21606,7 +21798,9 @@ void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 
+ 	SQLBindParameter(hstmt,7,SQL_PARAM_INPUT, SQL_C_UTINYINT,SQL_TINYINT, 0, 0, &bIsCountableAndHaveItem, 0, NULL);					//  카운터블 아이템이고 수량 업데이트 해야하는경우. 
+ 	
+ 	SQLRETURN ret = SQL_ERROR;
+-	ret = SQLExecDirect(hstmt, PROCEDURE_131126_0004, SQL_NTS);		// atum_Market_BuyTradeItem
++	SQLBindParameter(hstmt,8,SQL_PARAM_INPUT,SQL_C_SBIGINT,SQL_BIGINT,0,0,&mergeItemUID,0,NULL);
++	SQLBindParameter(hstmt,9,SQL_PARAM_INPUT,SQL_C_SBIGINT,SQL_BIGINT,0,0,&moneyItemUID,0,NULL);
++	ret = SQLExecDirect(hstmt, (SQLCHAR*)"{call dbo.OpenRivals_MarketBuy(?,?,?,?,?,?,?,?,?)}", SQL_NTS);		// atum_Market_BuyTradeItem
+ 	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO )
+ 	{
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"QP_Market_ItemRegistration PROCEDURE_131126_0001 Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+@@ -21748,7 +21942,9 @@ void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 
+ 
+ 
+ 		////////// 구매자 마켓 물품구매 비용처리 
+-		if ( FALSE == m_pFieldIOCP8->m_pMarketDataManager->MarketExpenses(tmpMarketInfo,pFieldIOCPSocket) )		
++		if ( FALSE == (SellingCharUID == 0 && SellingCharLevel == 255
++			? m_pFieldIOCP8->m_pMarketDataManager->ServerMarketExpenses(tmpMarketInfo,pFieldIOCPSocket)
++			: m_pFieldIOCP8->m_pMarketDataManager->MarketExpenses(tmpMarketInfo,pFieldIOCPSocket)) )
+ 			{
+ 				pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_ALREADY_HAVE_ITEM);		
+ 				SAFE_DELETE(tmpMarketInfo);
+@@ -21756,7 +21952,7 @@ void CAtumFieldDBManager::QP_Market_Buying(FIELD_DB_QUERY q,SQLHSTMT hstmt)	// 
+ 				return;
+ 		}
+ 	}
+-	else if( MARKET_STATE_SELL_DONE == re_val || MARKET_STATE_TIME_OUT == re_val)
++	else
+ 	{	//  판매처리 또는 기간 만료로 인한 구매 불가 되었을을 클라이언트에게 알려줌.(구매불가)	
+ 		pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_ALREADY_HAVE_ITEM);		
+ 		SAFE_DELETE(tmpMarketInfo);
+@@ -22366,7 +22562,7 @@ BOOL CAtumFieldDBManager::DBLoadDestroyAuctionList(CODBCStatement *i_pODBCStmt,
+ 		SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS};
+ 	
+ 	DESTROY_AUCTION_INFO tmAuctionData;
+-	SQL_TIMESTAMP_STRUCT   DestroyedTime;
++	SQL_TIMESTAMP_STRUCT DestroyedTime, AuctionEndTime;
+ 	MEMSET_ZERO(&tmAuctionData, sizeof(DESTROY_AUCTION_INFO));
+ 	SQLBindCol(i_pODBCStmt->m_hstmt, 1, SQL_C_SBIGINT, &tmAuctionData.DAuctionUID			, 0,&arrCB[1]);
+ 	SQLBindCol(i_pODBCStmt->m_hstmt, 2, SQL_C_SBIGINT, &tmAuctionData.ItemUID				, 0,&arrCB[2]);
+@@ -22387,6 +22583,7 @@ BOOL CAtumFieldDBManager::DBLoadDestroyAuctionList(CODBCStatement *i_pODBCStmt,
+ 	SQLBindCol(i_pODBCStmt->m_hstmt, 15, SQL_C_LONG, &tmAuctionData.AccountUID				, 0,&arrCB[15]);
+ 	
+ 	SQLBindCol(i_pODBCStmt->m_hstmt, 16, SQL_C_LONG, &tmAuctionData.CharacterUID			, 0,&arrCB[16]);
++	SQLBindCol(i_pODBCStmt->m_hstmt,17,SQL_C_TIMESTAMP,&AuctionEndTime,0,&arrCB[17]);
+ 	
+ 	ret = SQL_ERROR;
+ 	DESTROY_AUCTION_LIST* tmVecAuctionList = i_pMarketManager->GetDestroyAuctionListPtr();
+@@ -22395,6 +22592,9 @@ BOOL CAtumFieldDBManager::DBLoadDestroyAuctionList(CODBCStatement *i_pODBCStmt,
+ 	while ( (SQL_SUCCESS == (ret = SQLFetch(i_pODBCStmt->m_hstmt)) || SQL_SUCCESS_WITH_INFO == ret) )			// 기본데이터 로딩 
+ 	{			
+ 		tmAuctionData.DestroyedTime = DestroyedTime;
++        tmAuctionData.DAuctionEndTime=AuctionEndTime;
++        if (tmAuctionData.DAuctionState==AUCTION_ITEM_STATE_START || tmAuctionData.DAuctionState==AUCTION_ITEM_STATE_3)
++            i_pMarketManager->SetOpenRivalsAuctionEndTime(tmAuctionData.DAuctionEndTime);
+ 		DESTROY_AUCTION_INFO* tmpAuctionList	= new DESTROY_AUCTION_INFO(&tmAuctionData);
+ 		tmVecAuctionList->push_back(tmpAuctionList);
+ 		MEMSET_ZERO(&tmAuctionData, sizeof(DESTROY_AUCTION_INFO));
+@@ -22458,81 +22658,76 @@ BOOL CAtumFieldDBManager::DBLoadDestroyAuctionList(CODBCStatement *i_pODBCStmt,
+ }
+ 
+ // 03.입찰정보 업데이트 ( 유져가 해당아이템 입찰하였을때...)
+-void CAtumFieldDBManager::QP_DestroyAuction_UpdateBiddingInfo(FIELD_DB_QUERY q, SQLHSTMT hstmt)
++void CAtumFieldDBManager::QP_DestroyAuction_UpdateBiddingInfo(FIELD_DB_QUERY q,SQLHSTMT hstmt)
+ {
+-	// 입력 인자 : 케릭터 정보 , 가격, 해당 입찰품 UID 
+-	// td_DestroyAuction				
+-	// 입찰현황변경, 입찰정보 업데이트 
+-	
+-	CFieldIOCPSocket *pFieldIOCPSocket	= q.pFieldIOCPSocket;
+-	MSG_FC_DESTROY_AUCTION_TENDER_REQUEST *tmpBiddingInfo = (MSG_FC_DESTROY_AUCTION_TENDER_REQUEST*)q.pQueryParam;
+-	if (NULL == pFieldIOCPSocket || NULL == tmpBiddingInfo)
+-	{
+-		SAFE_DELETE(tmpBiddingInfo);
+-		pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_DB_QUERY_ERROR, 101);
+-		SQLFreeStmt(hstmt, SQL_CLOSE);
+-		return;
+-	}
+-	
+-	UID64_t tmAuctionUID = tmpBiddingInfo->DAuctionUID;
+-	UID32_t tmAccountUID = tmpBiddingInfo->AccountUID;
+-	UID32_t tmCharUID = tmpBiddingInfo->CharacterUID;
+-	int	tmPrice = tmpBiddingInfo->TenderPrice;
+-
+-	SAFE_DELETE(tmpBiddingInfo);
+-
+-	SQLBindParameter(hstmt,1,SQL_PARAM_INPUT, SQL_C_SBIGINT	,SQL_BIGINT, 0, 0, &tmAuctionUID, 0, NULL);			// 경매UID 
+-	SQLBindParameter(hstmt,2,SQL_PARAM_INPUT, SQL_C_LONG	,SQL_INTEGER, 0, 0, &tmAccountUID, 0, NULL);		// 계정 UID
+-	SQLBindParameter(hstmt,3,SQL_PARAM_INPUT, SQL_C_LONG	,SQL_INTEGER, 0, 0, &tmCharUID, 0, NULL);			// 케릭터 UID
+-	SQLBindParameter(hstmt,4,SQL_PARAM_INPUT, SQL_C_LONG	,SQL_INTEGER, 0, 0, &tmPrice, 0, NULL);				// 입찰가격 
+-	
+-	SQLRETURN ret = SQL_ERROR;
+-	ret = SQLExecDirect(hstmt, PROCEDURE_131226_0005, SQL_NTS);
+-	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO )
+-	{
+-		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"QP_DestroyAuction_UpdateBiddingInfo PROCEDURE_131226_0005 Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+-		SQLFreeStmt(hstmt, SQL_CLOSE);
+-		return;
+-	}
+-	
+-	//SQLFreeStmt(hstmt, SQL_CLOSE);
+-	
+-	// 이전 입찰정보 수집 로그 수집용,정보 확인용 
+-	// 만약 에러상황이 생기면 재입찰해야 하나 ? ( 입찰카드 복구? ) 
+-	
+-	SQLLEN	arrCB[5] = {SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS,SQL_NTS};
+-	
+-	UID32_t tmBeforeBiddingCharUID = 0;
+-	UID32_t tmItemUID = 0;
+-	INT tmBeforeBiddingPrice = 0;
+-	SQL_TIMESTAMP_STRUCT   tmBeforeBiddingTime;
+-	ATUM_DATE_TIME tmptime;
+-	ATUM_DATE_TIME tmpCurrentime(TRUE);
+-	
+-	SQLBindCol(hstmt, 1, SQL_C_LONG,		&tmBeforeBiddingCharUID	, 0,&arrCB[1]);
+-	SQLBindCol(hstmt, 2, SQL_C_LONG,		&tmBeforeBiddingPrice	, 0,&arrCB[2]);
+-	SQLBindCol(hstmt, 3, SQL_C_TIMESTAMP,	&tmBeforeBiddingTime	, 0,&arrCB[3]);
+-	SQLBindCol(hstmt, 4, SQL_C_SBIGINT,		&tmItemUID				, 0,&arrCB[4]);
+-	
+-	
+-	ret = SQLFetch(hstmt);
+-	if(ret == SQL_NO_DATA)
+-	{
+-		///////////////////////////////////////////////////////////////////////////
+-		// 캐릭터가 없음, Error 처리
+-		SQLFreeStmt(hstmt, SQL_CLOSE);
+-		return;
+-	}	
+-	
+-	tmptime = tmBeforeBiddingTime;
+-	g_pFieldGlobal->WriteSystemLogEX(TRUE, "###### 입찰(전): ItemUID(%d) 입찰자(%d), 가격(%d)\r\n",(INT)tmItemUID,tmBeforeBiddingCharUID,tmBeforeBiddingPrice,tmptime.GetAtTimeString(STRNBUF(SIZE_MAX_ATUM_DATE_TIME_STRING)));
+-	g_pFieldGlobal->WriteSystemLogEX(TRUE, "###### 입찰(후): ItemUID(%d) 입찰자(%d), 가격(%d),(%s)\r\n",(INT)tmItemUID,tmCharUID,tmPrice,tmpCurrentime.GetAtTimeString(STRNBUF(SIZE_MAX_ATUM_DATE_TIME_STRING)));
+-
+-	SQLFreeStmt(hstmt, SQL_CLOSE);
+-	return; 
++    MSG_FC_DESTROY_AUCTION_TENDER_REQUEST* request=(MSG_FC_DESTROY_AUCTION_TENDER_REQUEST*)q.pQueryParam;
++    CFieldIOCPSocket* socket=q.pFieldIOCPSocket;
++    if (!socket || !request) { SAFE_DELETE(request); return; }
++    MSG_FC_DESTROY_AUCTION_TENDER_REQUEST bid=*request;
++    SAFE_DELETE(request);
++    if (!socket->IsValidCharacter(FALSE)) return;
++    bid.AccountUID=socket->m_character.AccountUniqueNumber;
++    bid.CharacterUID=socket->m_character.CharacterUniqueNumber;
++    CDestroyAuctionManager* manager=socket->ms_pFieldIOCP->m_pDestroyAuctionManager;
++    mt_auto_lock lock(manager->GetDestroyAuctionListPtr());
++    DESTROY_AUCTION_INFO* lot=manager->GetpDestroyAuctionInfo(bid.DAuctionUID);
++    ITEM_GENERAL* money=socket->m_ItemManager.GetFirstItemGeneralByItemNum(MONEY_ITEM_NUMBER,ITEM_IN_CHARACTER);
++    ITEM_GENERAL* chip=NULL;
++    if (OpenRivalsAuction().requireChip)
++    {
++        chip=socket->m_ItemManager.GetItemGeneralByItemNumFirstCreateTimeInCharacter(DESTROY_AUCTION_TENDET_ITEM_NUM_LIMITED,ITEM_IN_CHARACTER);
++        if (!chip) chip=socket->m_ItemManager.GetFirstItemGeneralByItemNum(DESTROY_AUCTION_TENDET_ITEM_NUM_UNLIMITED,ITEM_IN_CHARACTER);
++    }
++    if (!lot || !money || money->CurrentCount<bid.TenderPrice || bid.TenderPrice<=lot->Price
++        || lot->CharacterUID==bid.CharacterUID || (OpenRivalsAuction().requireChip && !chip))
++    {
++        socket->SendErrorMessage(T_FC_DESTROY_AUCTION_TENDER_REQUEST,ERR_PROTOCOL_TRADE_ERROR);
++        return;
++    }
++    SQLBindParameter(hstmt,1,SQL_PARAM_INPUT,SQL_C_SBIGINT,SQL_BIGINT,0,0,&bid.DAuctionUID,0,NULL);
++    SQLBindParameter(hstmt,2,SQL_PARAM_INPUT,SQL_C_LONG,SQL_INTEGER,0,0,&bid.AccountUID,0,NULL);
++    SQLBindParameter(hstmt,3,SQL_PARAM_INPUT,SQL_C_LONG,SQL_INTEGER,0,0,&bid.CharacterUID,0,NULL);
++    SQLBindParameter(hstmt,4,SQL_PARAM_INPUT,SQL_C_LONG,SQL_INTEGER,0,0,&bid.TenderPrice,0,NULL);
++    SQLRETURN ret=SQLExecDirect(hstmt,PROCEDURE_131226_0005,SQL_NTS);
++    if (ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO)
++    {
++        ProcessLogMessagesField(SQL_HANDLE_STMT,hstmt,"OpenRivals auction bid failed.",TRUE,socket,q);
++        socket->SendErrorMessage(T_FC_DESTROY_AUCTION_TENDER_REQUEST,ERR_DB_QUERY_ERROR);
++        SQLFreeStmt(hstmt,SQL_CLOSE);
++        return;
++    }
++    ret=SQLFetch(hstmt);
++    SQLFreeStmt(hstmt,SQL_CLOSE);
++    if (ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO)
++    {
++        socket->SendErrorMessage(T_FC_DESTROY_AUCTION_TENDER_REQUEST,ERR_PROTOCOL_TRADE_ERROR);
++        return;
++    }
++    manager->UpdateDestroyAuctionTenderInfo(&bid);
++    lot->DAuctionState=AUCTION_ITEM_STATE_3;
++    INIT_MSG_WITH_BUFFER(MSG_FL_LOG_DESTROY_AUCTION_TENDER,T_FL_LOG_DESTROY_AUCTION_TENDER,log,logBuffer);
++    memcpy(&log->DAuctionInfo,lot,sizeof(DESTROY_AUCTION_INFO));
++    g_pFieldGlobal->SendLogFieldServer2LogServer(logBuffer,MSG_SIZE(MSG_FL_LOG_DESTROY_AUCTION_TENDER));
++    lock.auto_unlock_cancel();
++    if (chip)
++    {
++        if (chip->ItemNum==DESTROY_AUCTION_TENDET_ITEM_NUM_LIMITED)
++            socket->m_ItemManager.DeleteItemFromCharacterByPointer(chip,IUT_USE_ITEM);
++        else
++            socket->m_ItemManager.UpdateItemCountByPointer(chip,-1,IUT_AUCTION);
++    }
++    mt_auto_lock users(&socket->ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList);
++    mtmapUID2FieldIOCPSocket& viewers=socket->ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList;
++    for (mtmapUID2FieldIOCPSocket::iterator it=viewers.begin(); it!=viewers.end();)
++    {
++        if (!it->second || !it->second->IsValidCharacter(FALSE)) { it=viewers.erase(it); continue; }
++        INIT_MSG_WITH_BUFFER(MSG_FC_DESTROY_AUCTION_TENDER_OK,T_FC_DESTROY_AUCTION_TENDER_OK,message,buffer);
++        memcpy(message,&bid,sizeof(MSG_FC_DESTROY_AUCTION_TENDER_OK));
++        it->second->SendAddData(buffer,MSG_SIZE(MSG_FC_DESTROY_AUCTION_TENDER_OK));
++        ++it;
++    }
+ }
+ 
+-// 04.낙찰된 물품 회수 
+ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQLHSTMT hstmt)
+ {
+ 	
+@@ -22543,14 +22738,14 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 	if (NULL == pFieldIOCPSocket || NULL == tmpGetRequest)
+ 	{
+ 		SAFE_DELETE(tmpGetRequest);
+-		pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_DB_QUERY_ERROR, 101);
++		if (pFieldIOCPSocket) pFieldIOCPSocket->SendErrorMessage(T_FC_DESTROY_AUCTION_GET_REQUEST, ERR_DB_QUERY_ERROR, 101);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+ 		return;
+ 	}
+ 	
+ 	int tmBuyerCharUID		= pFieldIOCPSocket->m_character.CharacterUniqueNumber;
+ 	int tmBuyerAccountUID	= pFieldIOCPSocket->m_character.AccountUniqueNumber;
+-	INT PossibleTime = DESTROY_AUCTION_GET_POSSIBLE_TIME_HOUR;				// 24 
++	INT PossibleTime = OpenRivalsAuction().claimHours;				// 24 
+ 	
+ 	SQLBindParameter(hstmt,1,SQL_PARAM_INPUT, SQL_C_SBIGINT	,SQL_BIGINT, 0, 0, &(tmpGetRequest->DAuctionUID), 0, NULL);	// 경매 고유번호 
+ 	SQLBindParameter(hstmt,2,SQL_PARAM_INPUT, SQL_C_SBIGINT	,SQL_BIGINT, 0, 0, &(tmpGetRequest->ItemUID), 0, NULL);		// 경매에 등록된 아이템 UID 
+@@ -22565,7 +22760,7 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 	{
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"QP_DestroyAuction_GetAuctionItem PROCEDURE_131226_0004 Failed!\n", TRUE, q.pFieldIOCPSocket, q);
+ 		SQLFreeStmt(hstmt, SQL_CLOSE);
+-		pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 102);
++		pFieldIOCPSocket->SendErrorMessage(T_FC_DESTROY_AUCTION_GET_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 102);
+ 		SAFE_DELETE(tmpGetRequest);
+ 		return;
+ 	}
+@@ -22581,6 +22776,8 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 	MEMSET_ZERO(&tmInputAuctionItem, sizeof(DESTROY_AUCTION_INFO));
+ 
+ 	int re_val = 0;
++    ITEM_GENERAL original;
++    SQL_TIMESTAMP_STRUCT originalCreated={0};
+ 	SQLBindCol(hstmt, 1, SQL_C_LONG, &re_val									, 0,&arrCB[1]);
+ 	SQLBindCol(hstmt, 2, SQL_C_SBIGINT, &tmInputAuctionItem.DAuctionUID			, 0,&arrCB[2]);
+ 	SQLBindCol(hstmt, 3, SQL_C_SBIGINT, &tmInputAuctionItem.ItemUID				, 0,&arrCB[3]);
+@@ -22595,8 +22792,19 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 	
+ 	SQLBindCol(hstmt, 11, SQL_C_UTINYINT, &tmInputAuctionItem.MoneyType			, 0,&arrCB[11]);
+ 	SQLBindCol(hstmt, 12, SQL_C_LONG, &tmInputAuctionItem.Price					, 0,&arrCB[12]);
++    SQLBindCol(hstmt,13,SQL_C_FLOAT,&original.CurrentEndurance,0,&arrCB[13]);
++    SQLBindCol(hstmt,14,SQL_C_TIMESTAMP,&originalCreated,0,&arrCB[14]);
++    SQLBindCol(hstmt,15,SQL_C_LONG,&original.UsingTimeStamp,0,&arrCB[15]);
++    SQLBindCol(hstmt,16,SQL_C_LONG,&original.CoolingTimeStamp,0,&arrCB[16]);
++    SQLBindCol(hstmt,17,SQL_C_SBIGINT,&original.MainSvrItemUID,0,&arrCB[17]);
+ 	
+ 	ret = SQLFetch(hstmt);
++    if (ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO)
++    {
++        pFieldIOCPSocket->SendErrorMessage(T_FC_DESTROY_AUCTION_GET_REQUEST,ERR_PROTOCOL_TIME_LIMIT_ERROR);
++        SQLFreeStmt(hstmt,SQL_CLOSE);
++        return;
++    }
+ 	if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO && ret!=SQL_NO_DATA )
+ 	{
+ 		ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"QP_GetTurnAroundBuffApplyInfo in PROCEDURE_131216_0001 SQLBindCol() Failed!\r\n", TRUE, NULL, q);
+@@ -22624,6 +22832,16 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 	if( 1000 == re_val )
+ 	{	
+ 		// 아이템 제너널 생성 및 기본 데이터 입력 
++		ITEM_GENERAL *pMoney = pFieldIOCPSocket->m_ItemManager.GetFirstItemGeneralByItemNum(MONEY_ITEM_NUMBER);
++		if( NULL == pMoney )
++		{
++			pFieldIOCPSocket->SendErrorMessage(T_FC_DESTROY_AUCTION_GET_REQUEST, ERR_PROTOCOL_ALREADY_HAVE_ITEM);		
++			SQLFreeStmt(hstmt, SQL_CLOSE);
++			return;
++		}
++		pFieldIOCPSocket->m_ItemManager.UpdateItemCountByPointer(pMoney, -(tmInputAuctionItem.Price), IUT_AUCTION);
++		g_pFieldGlobal->WriteSystemLogEX(TRUE, "################구매 비용 차감 SPI ################(%d)\r\n",tmInputAuctionItem.Price);						
++		
+ 		ITEM *pItemInfo = pFieldIOCPSocket->ms_pFieldIOCP->GetItemInfo(tmInputAuctionItem.ItemNum);
+ 		g_pFieldGlobal->WriteSystemLogEX(TRUE, "################ 회수  : 새롭게 추가되는 아이템  ################(%d)\r\n",tmInputAuctionItem.ItemCount);
+ 		
+@@ -22636,6 +22854,12 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 			return;
+ 		}
+ 		
++        pItemGeneral->NumOfEnchants=tmInputAuctionItem.EnchantCount;
++        pItemGeneral->CurrentEndurance=original.CurrentEndurance;
++        pItemGeneral->CreatedTime=originalCreated;
++        pItemGeneral->UsingTimeStamp=original.UsingTimeStamp;
++        pItemGeneral->CoolingTimeStamp=original.CoolingTimeStamp;
++        pItemGeneral->MainSvrItemUID=original.MainSvrItemUID;
+ 		pItemGeneral->AccountUniqueNumber = tmBuyerAccountUID; 
+ 		pItemGeneral->UniqueNumber	= tmInputAuctionItem.ItemUID;
+ 		pItemGeneral->PrefixCodeNum	= tmInputAuctionItem.PrefixCodeNum;
+@@ -22646,7 +22870,7 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 		
+ 		if(FALSE == pFieldIOCPSocket->m_ItemManager.InsertItemGeneralByPointer(pItemGeneral, IUT_AUCTION, FALSE, ITEM_IN_CHARACTER, FALSE, TRUE, pFieldIOCPSocket->GetCharacter()->CharacterUniqueNumber))
+ 		{
+-			pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 102);
++			pFieldIOCPSocket->SendErrorMessage(T_FC_DESTROY_AUCTION_GET_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 102);
+ 			SAFE_DELETE(pItemGeneral);
+ 			SQLFreeStmt(hstmt, SQL_CLOSE);
+ 			return;
+@@ -22665,7 +22889,7 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 			if ( ret!=SQL_SUCCESS && ret!=SQL_SUCCESS_WITH_INFO )
+ 			{
+ 				ProcessLogMessagesField(SQL_HANDLE_STMT, hstmt,"atum_GetAllEnchant Failed!\n", TRUE, q.pFieldIOCPSocket, q);			
+-				pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 102);
++				pFieldIOCPSocket->SendErrorMessage(T_FC_DESTROY_AUCTION_GET_REQUEST, ERR_PROTOCOL_NO_SUCH_SHOP_ITEM, 102);
+ 				SQLFreeStmt(hstmt, SQL_CLOSE);
+ 				return;				
+ 			}		
+@@ -22697,16 +22921,7 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetAuctionItem(FIELD_DB_QUERY q, SQL
+ 		mtE.auto_unlock_cancel();					
+ 		
+ 		// 비용처리 부분  DB 처리 같이 함 
+-		ITEM_GENERAL *pMoney = pFieldIOCPSocket->m_ItemManager.GetFirstItemGeneralByItemNum(MONEY_ITEM_NUMBER);
+-		if( NULL == pMoney )
+-		{
+-			pFieldIOCPSocket->SendErrorMessage(T_FC_MARKET_BUY_REQUEST, ERR_PROTOCOL_ALREADY_HAVE_ITEM);		
+-			SQLFreeStmt(hstmt, SQL_CLOSE);
+-			return;
+-		}
+-		pFieldIOCPSocket->m_ItemManager.UpdateItemCountByPointer(pMoney, -(tmInputAuctionItem.Price), IUT_AUCTION);
+-		g_pFieldGlobal->WriteSystemLogEX(TRUE, "################구매 비용 차감 SPI ################(%d)\r\n",tmInputAuctionItem.Price);						
+-		
++
+ 		///////////////////////////////////////////////
+ 		// 회수 로그 남기기
+ 		INIT_MSG_WITH_BUFFER(MSG_FL_LOG_DESTROY_AUCTION_GET, T_FL_LOG_DESTROY_AUCTION_GET, pLogMsg, SendLogBuf);
+@@ -22737,7 +22952,7 @@ void CAtumFieldDBManager::QP_DestroyAuction_GetBiddingInfo(FIELD_DB_QUERY q, SQL
+ 	}
+ 	
+ 	int tmCharUID = pFieldIOCPSocket->m_character.CharacterUniqueNumber;
+-	INT PossibleTime = DESTROY_AUCTION_GET_POSSIBLE_TIME_HOUR;				// 24 
++	INT PossibleTime = OpenRivalsAuction().claimHours;				// 24 
+ 
+ 	SQLBindParameter(hstmt,1,SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &tmCharUID, 0, NULL);						// 케릭터 UID
+ 	// 2014-06-12 by bckim, 파괴경매장 예외처리 - 판매현황 리스트 특정시간이 지난후에는 보내지 말자 
+@@ -22913,7 +23128,7 @@ BOOL CAtumFieldDBManager::DBSetClearDestroyAuctionList(CODBCStatement *i_pODBCSt
+ 	EndTime.second	= i_EndTime.Second;		// 59
+ 	EndTime.fraction = 0;
+ 	
+-	INT PossibleTime = DESTROY_AUCTION_GET_POSSIBLE_TIME_HOUR;				// 24 
++	INT PossibleTime = OpenRivalsAuction().claimHours;				// 24 
+ 
+ 	SQLBindParameter(i_pODBCStmt->m_hstmt, 1, SQL_PARAM_INPUT, SQL_C_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23, 3, (SQLPOINTER)&StartTime, 0,		NULL);
+ 	SQLBindParameter(i_pODBCStmt->m_hstmt, 2, SQL_PARAM_INPUT, SQL_C_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23, 3, (SQLPOINTER)&EndTime,	0,		NULL);
+@@ -22970,11 +23185,13 @@ BOOL CAtumFieldDBManager::DBInsertDestroyAuctionListUp(CODBCStatement *i_pODBCSt
+ 		
+ 		g_pFieldGlobal->WriteSystemLogEX(TRUE, "#####경매장 리스트UP insert #####(%I64d)(%I64d)\r\n",tempDAuctionUID,tempItemUID);	// 데이터 확인용 	
+ 
++        i_pODBCStmt->FreeStatement();
+ 		itr++;
+ 	}
+ 
+ 	mtA.auto_unlock_cancel();
+ 	i_pODBCStmt->FreeStatement();	
++	i_pMarketManager->MarkOpenRivalsAuctionStarted();
+ 	return TRUE;
+ }
+ // End. 2014-05-12 by bckim, 파괴경매장 운영툴
+@@ -23042,4 +23259,5 @@ void CAtumFieldDBManager::QP_SetNumberOfChangeInflCount(FIELD_DB_QUERY q, SQLHST
+ 	
+ 	SQLFreeStmt(hstmt, SQL_CLOSE);
+ }
+-// End. 2014-06-10 by bckim, 세력변경 아이템
+\ No newline at end of file
++// End. 2014-06-10 by bckim, 세력변경 아이템
++#include "OpenRivalsNativeSaveDB.inl"
+diff --git a/Server/GameServer/FieldServer/Main/AtumFieldDBManager.h b/Server/GameServer/FieldServer/Main/AtumFieldDBManager.h
+index 8227ff9..e73933e 100644
+--- a/Server/GameServer/FieldServer/Main/AtumFieldDBManager.h
++++ b/Server/GameServer/FieldServer/Main/AtumFieldDBManager.h
+@@ -313,12 +313,16 @@ struct QPARAM_UPDATE_QUEST
+ 	INT			QuestIndex;
+ 	BYTE		QuestState;				// QUEST_STATE_XXX
+ 	LONGLONG	QuestProgressTimeInSecond;		// 2006-08-31 by cmkwon, 퀘스트 완료시 진행 시간(초), 퀘스트 시작시 TotalPlayTime
++	LONGLONG OpenRivalsRewardSPI = 0;
++	LONGLONG OpenRivalsQuestStart = 0;
+ };
+ 
+ struct QPARAM_DELETE_QUEST
+ {
+ 	UID32_t	CharacterUniqueNumber;
+ 	INT		QuestIndex;
++	LONGLONG OpenRivalsRewardSPI = 0;
++	LONGLONG OpenRivalsQuestStart = 0;
+ };
+ 
+ struct QPARAM_UPDATE_QUEST_MONSTER_COUNT
+@@ -1182,6 +1186,9 @@ class CDestroyAuctionManager;	// 2014-01-03 by jhseol&bckim, 
+ class CAtumFieldDBManager : public CAtumDBManager
+ {
+ public:
++	void QP_OpenRivals_NativeSave(DB_QUERY query);
++	BOOL ExecuteNativeSaveWrite(DB_QUERY query, SQLHSTMT statement);
++	void QP_OpenRivals_MarketRefresh(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	CAtumFieldDBManager(CFieldIOCP *pFieldIOCP);
+ 
+ 	void MakeAndEnqueueQuery(EnumQueryType type, CFieldIOCPSocket* pFieldIOCPSocket, UID32_t i_uidAccountUID, void *pMsg, void* i_pGeneralParam = NULL, INT64 i_nGeneralParam1 = 0, INT64 i_nGeneralParam2 = 0);	// Asynchronous Excution
+@@ -1277,12 +1284,12 @@ private:
+ // 2005-07-21 by cmkwon, 다른 필드서버로의 GameStart는 없으므로 삭제함
+ //	void QP_ConnectGameStart(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_GetAllCharacterInfoByID(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+-	void QP_SaveCharacterCriticalData(FIELD_DB_QUERY q, SQLHSTMT hstmt);
++	BOOL QP_SaveCharacterCriticalData(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict = FALSE);
+ 	void QP_ChangeUnitKind(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_ChangeStat(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_ChangeBonusStatPoint(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_ChangeGuild(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+-	void QP_ChangeExp(FIELD_DB_QUERY q, SQLHSTMT hstmt);
++	BOOL QP_ChangeExp(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict = FALSE);
+ 	void QP_ChangeBodyCondition(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ //	void QP_ChangePropensity(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 
+@@ -1315,13 +1322,13 @@ private:
+ 	void QP_InsertStoreItem(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_InsertStoreItemSkill(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_UpdateStoreItemSkillUseTime(FIELD_DB_QUERY q, SQLHSTMT hstmt);	// 2006-11-17 by dhjin
+-	void QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt);
++	BOOL QP_UpdateItemCount(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict = FALSE);
+ 	void QP_UpdateItemNum(FIELD_DB_QUERY q, SQLHSTMT hstmt);				// 2006-06-14 by cmkwon
+ 	void QP_UpdateEndurance(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_StoreUpdateColorCode(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_UpdateShapeItemNum(FIELD_DB_QUERY q, SQLHSTMT hstmt);			// 2009-08-26 by cmkwon, 그래픽 리소스 변경 시스템 구현 - 
+ 
+-	void QP_UpdateItemUsingTimeStamp(FIELD_DB_QUERY q, SQLHSTMT hstmt);
++	BOOL QP_UpdateItemUsingTimeStamp(FIELD_DB_QUERY q, SQLHSTMT hstmt, BOOL strict = FALSE);
+ 	void QP_UpdateItemRareFix(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_InsertDefaultItems(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+ 	void QP_ChangeItemPosition(FIELD_DB_QUERY q, SQLHSTMT hstmt);
+diff --git a/Server/GameServer/FieldServer/Main/DestroyAuctionManager.cpp b/Server/GameServer/FieldServer/Main/DestroyAuctionManager.cpp
+index 1d1566a..13290f6 100644
+--- a/Server/GameServer/FieldServer/Main/DestroyAuctionManager.cpp
++++ b/Server/GameServer/FieldServer/Main/DestroyAuctionManager.cpp
+@@ -1,10 +1,13 @@
+ #include "stdafx.h"
++#include "OpenRivalsDestroyAuction.h"
+ #include "FieldIOCP.h"
+ #include "DestroyAuctionManager.h"
+ 
+ CDestroyAuctionManager::CDestroyAuctionManager(CFieldIOCP *i_pFieldIOCP)
+ {
+ 	ms_pFieldIOCP = i_pFieldIOCP;
++	m_bOpenRivalsAuctionStarted = FALSE;
++    m_bOpenRivalsAuctionPending = FALSE;
+ 	m_DestroyAuctionList.reserve(1000);
+ }
+ 
+@@ -76,131 +79,56 @@ DESTROY_AUCTION_INFO* CDestroyAuctionManager::GetpDestroyAuctionInfo(UID64_t i_n
+ 
+ void CDestroyAuctionManager::SetDestroyAuctionStartEndTime()
+ {
+-	m_atDAuctionStartTime.SetCurrentDateTime(TRUE);
+-	m_atDAuctionEndTime = m_atDAuctionStartTime;
+-#if defined(TEST140)
+-#else
+-	m_atDAuctionEndTime.Minute = 0;
+-	m_atDAuctionEndTime.Second = 0;
+-#endif
+-	m_atDAuctionEndTime.AddDateTime(0,0,0,0,DESTROY_AUCTION_RUN_TIME_MINUTE,-1);
+-	mt_auto_lock mtDestroyAuction(&m_DestroyAuctionList);
+-	m_DestroyAuctionList.clear();
++    m_atDAuctionStartTime.SetCurrentDateTime(TRUE);
++    m_atDAuctionEndTime = m_atDAuctionStartTime;
++    m_atDAuctionEndTime.AddDateTime(0,0,0,0,OpenRivalsAuction().durationMinutes,0);
++    m_bOpenRivalsAuctionPending = TRUE;
++    mt_auto_lock lock(&m_DestroyAuctionList);
++    for_each(m_DestroyAuctionList.begin(), m_DestroyAuctionList.end(), Delete_Object());
++    m_DestroyAuctionList.clear();
+ }
+ 
+ void CDestroyAuctionManager::SetItemDestroyTimeFilter()
+ {
+-	m_atItemDestroyTimeFilterEnd.SetCurrentDateTime(TRUE);		// 파괴아이템 수집 기간 (~까지)
+-	m_atItemDestroyTimeFilterBegin.SetCurrentDateTime(TRUE);
+-	m_atItemDestroyTimeFilterBegin.Minute = 0;
+-	m_atItemDestroyTimeFilterBegin.Second = 0;
+-	m_atItemDestroyTimeFilterBegin.AddDateTime(0,0,0,-(DESTROY_AUCTION_RUN_GAP_TIME_HOUR),0,0);	// 파괴아이템 수집 기간 (~부터)
+-
+-// 	m_atItemDestroyTimeFilterBegin.SetCurrentDateTime(TRUE);
+-// 	m_atItemDestroyTimeFilterBegin.Minute = 0;
+-// 	m_atItemDestroyTimeFilterBegin.Second = 0;
+-// 	m_atItemDestroyTimeFilterBegin.AddDateTime(0,0,0,-(DESTROY_AUCTION_RUN_GAP_TIME_HOUR*2),0,0);
+-// 	m_atItemDestroyTimeFilterEnd = m_atItemDestroyTimeFilterBegin;
+-// 	m_atItemDestroyTimeFilterEnd.AddDateTime(0,0,0,DESTROY_AUCTION_RUN_GAP_TIME_HOUR,0,-1);
++    m_atItemDestroyTimeFilterEnd.SetCurrentDateTime(TRUE);
++    m_atItemDestroyTimeFilterBegin=m_atItemDestroyTimeFilterEnd;
++    m_atItemDestroyTimeFilterBegin.AddDateTime(0,0,0,-OpenRivalsAuction().intervalHours,0,0);
+ }
+ 
+ void CDestroyAuctionManager::DestroyItemListUP()
+ {
+-	mt_auto_lock mtDestroyAuction(&m_DestroyAuctionList);
+-	DESTROY_AUCTION_LIST tmItemListSource;
+-	DESTROY_AUCTION_LIST tmItemListDes;
+-
+-	tmItemListSource.reserve(m_DestroyAuctionList.size());
+-	tmItemListSource.assign(m_DestroyAuctionList.begin(), m_DestroyAuctionList.end());
+-
+-	int nSourceListHalfSize = tmItemListSource.size()/2;	// 전체 리스트의 절반을 등록
+-
+-	DESTROY_AUCTION_ITR itr = tmItemListSource.begin();
+-	while ( itr != tmItemListSource.end() )
+-	{
+-		
+-		// 2014-06-12 by bckim, 파괴경매장 예외처리 - 아이템 정보가 없는 것은 제외 
+-		if( NULL == ms_pFieldIOCP->GetItemInfo(	(*itr)->ItemNum) )
+-		{
+-			itr++;
+-			continue;
+-		}		
+-		// End. 2014-06-12 by bckim, 파괴경매장 예외처리 - 아이템 정보가 없는 것은 제외 
+-
+-		switch((*itr)->ItemKind)
+-		{
+-		case ITEMKIND_SUPPORT:				// 엔진
+-		case ITEMKIND_RADAR:				// 레이더
+-		case ITEMKIND_ACCESSORY_UNLIMITED:	// 보조장비
+-			{
+-				// 3첸 이상만 필터
+-				if ( DESTROY_AUCTION_LISTUP_ITEM_ENCHANT_TYPE_1 <= (BYTE)((*itr)->EnchantCount) )
+-				{
+-					tmItemListDes.push_back(*itr);		// 데이터 추가
+-					tmItemListSource.erase(itr);		// 소스데이터 삭제
+-				}
+-				else	{	itr++;	}					// 필터에 안걸리면 다음 값을 확인
+-			}
+-			break;
+-		case ITEMKIND_AUTOMATIC:			// 기본무기 
+-		case ITEMKIND_VULCAN:				// 기본무기 
+-		case ITEMKIND_DUALIST:				// 기본무기 
+-		case ITEMKIND_CANNON:				// 기본무기 
+-		case ITEMKIND_RIFLE:				// 기본무기 
+-		case ITEMKIND_GATLING:				// 기본무기 
+-		case ITEMKIND_LAUNCHER:				// 기본무기 
+-		case ITEMKIND_MASSDRIVE:			// 기본무기 
+-		case ITEMKIND_ROCKET:				// 고급무기 
+-		case ITEMKIND_MISSILE:				// 고급무기 
+-		case ITEMKIND_BUNDLE:				// 고급무기 
+-		case ITEMKIND_DEFENSE:				// 아머
+-			{
+-				// 10첸 이상만 필터
+-				if ( DESTROY_AUCTION_LISTUP_ITEM_ENCHANT_TYPE_2 <= (BYTE)((*itr)->EnchantCount) )
+-				{
+-					tmItemListDes.push_back(*itr);		// 데이터 추가
+-					tmItemListSource.erase(itr);		// 소스데이터 삭제
+-				}
+-				else	{	itr++;	}					// 필터에 안걸리면 다음 값을 확인
+-			}
+-			break;
+-		default:
+-			tmItemListSource.erase(itr);				// 잘못 등록된 아이템 소스데이터 삭제
+-			break;
+-		}
+-	}
+-
+-	if ( nSourceListHalfSize < tmItemListDes.size() )
+-	{
+-		// 리스트 업 해야하는 수를 초과 하므로 리스트를 삭제한다.
+-		random_shuffle(tmItemListDes.begin(), tmItemListDes.end());
+-		while ( nSourceListHalfSize < tmItemListDes.size() )
+-		{
+-			DESTROY_AUCTION_ITR itrDelete = tmItemListDes.begin();
+-			tmItemListDes.erase(itrDelete);
+-		}
+-	}
+-	else if ( nSourceListHalfSize > tmItemListDes.size() )
+-	{
+-		// 리스트 업 해야하는 수를 못 미치므로 리스트를 추가한다.
+-		while ( nSourceListHalfSize > tmItemListDes.size() )
+-		{
+-			DESTROY_AUCTION_ITR itrAdd = tmItemListSource.begin();
+-			if ( itrAdd != tmItemListSource.end() )
+-			{
+-				tmItemListDes.push_back(*itrAdd);
+-				tmItemListSource.erase(itrAdd);
+-			}
+-			else
+-			{
+-				// 더이상 추가할 소스 데이터가 없으면 while문 탈출조건으로 사이즈 변경
+-				nSourceListHalfSize = tmItemListDes.size();
+-			}
+-		}
+-	}
+-
+-	m_DestroyAuctionList.clear();
+-	m_DestroyAuctionList.reserve(tmItemListDes.size());
+-	m_DestroyAuctionList.assign(tmItemListDes.begin(), tmItemListDes.end());
++    mt_auto_lock lock(&m_DestroyAuctionList);
++    DESTROY_AUCTION_LIST source;
++    for (DESTROY_AUCTION_ITR it=m_DestroyAuctionList.begin(); it!=m_DestroyAuctionList.end(); ++it)
++    {
++        DESTROY_AUCTION_INFO* item=*it;
++        if (item->DAuctionState == AUCTION_ITEM_STATE_START || item->DAuctionState == AUCTION_ITEM_STATE_3)
++            return; // Resuming a persisted round must not randomly discard its lots.
++    }
++    for (DESTROY_AUCTION_ITR it=m_DestroyAuctionList.begin(); it!=m_DestroyAuctionList.end(); ++it)
++    {
++        DESTROY_AUCTION_INFO* item=*it;
++        bool support = item->ItemKind==ITEMKIND_SUPPORT || item->ItemKind==ITEMKIND_RADAR
++            || item->ItemKind==ITEMKIND_ACCESSORY_UNLIMITED;
++        bool equipment = (item->ItemKind<=ITEMKIND_BUNDLE) || item->ItemKind==ITEMKIND_DEFENSE;
++        int minimum = support ? OpenRivalsAuction().supportEnchant : OpenRivalsAuction().equipmentEnchant;
++        if (ms_pFieldIOCP->GetItemInfo(item->ItemNum) && (support || equipment) && item->EnchantCount>=minimum)
++            source.push_back(item);
++        else
++            delete item;
++    }
++    random_shuffle(source.begin(),source.end());
++    size_t target=source.size()*OpenRivalsAuction().selectionPercent/100;
++    DESTROY_AUCTION_LIST selected;
++    bool usedKind[256]={false};
++    for (int pass=0; pass<2; ++pass)
++        for (DESTROY_AUCTION_ITR it=source.begin(); it!=source.end() && selected.size()<target; ++it)
++            if (*it && (pass || !usedKind[(*it)->ItemKind]))
++            {
++                usedKind[(*it)->ItemKind]=true;
++                selected.push_back(*it);
++                *it=NULL;
++            }
++    for (DESTROY_AUCTION_ITR it=source.begin(); it!=source.end(); ++it) delete *it;
++    m_DestroyAuctionList.swap(selected);
+ }
+-
+diff --git a/Server/GameServer/FieldServer/Main/DestroyAuctionManager.h b/Server/GameServer/FieldServer/Main/DestroyAuctionManager.h
+index 2ea174e..71d8cbf 100644
+--- a/Server/GameServer/FieldServer/Main/DestroyAuctionManager.h
++++ b/Server/GameServer/FieldServer/Main/DestroyAuctionManager.h
+@@ -22,7 +22,15 @@ public:
+ 	ATUM_DATE_TIME GetItemDestroyTimeFilterEnd()	{ return m_atItemDestroyTimeFilterEnd; };
+ 	void DestroyItemListUP();
+ 
++public:
++    BOOL HasPendingOpenRivalsAuction() const { return m_bOpenRivalsAuctionPending; }
++    void MarkOpenRivalsAuctionStarted() { m_bOpenRivalsAuctionStarted=TRUE; m_bOpenRivalsAuctionPending=FALSE; }
++    BOOL HasOpenRivalsAuctionStarted() const { return m_bOpenRivalsAuctionStarted; }
++    void SetOpenRivalsAuctionEndTime(ATUM_DATE_TIME end) { m_atDAuctionEndTime = end; }
++
+ protected:
++    BOOL m_bOpenRivalsAuctionStarted;
++    BOOL m_bOpenRivalsAuctionPending;
+ 	DESTROY_AUCTION_LIST		m_DestroyAuctionList;
+ 	ATUM_DATE_TIME	m_atDAuctionStartTime;	// 경매 시작 시간
+ 	ATUM_DATE_TIME	m_atDAuctionEndTime;	// 경매 종료 시간
+diff --git a/Server/GameServer/FieldServer/Main/FieldIOCP.cpp b/Server/GameServer/FieldServer/Main/FieldIOCP.cpp
+index 45fbfba..8ac29c3 100644
+--- a/Server/GameServer/FieldServer/Main/FieldIOCP.cpp
++++ b/Server/GameServer/FieldServer/Main/FieldIOCP.cpp
+@@ -3,6 +3,7 @@
+ //////////////////////////////////////////////////////////////////////
+ 
+ #include "stdafx.h"
++#include "OpenRivalsDestroyAuction.h"
+ #include "FieldIOCP.h"
+ #include "ResourcePack.h"
+ #include "Parallel.h"
+@@ -1142,6 +1143,8 @@ BOOL CFieldIOCP::IOCPInit(void)
+ 	SetProgressBar(99); // 2014-03-10 by jekim, 서버 로딩 프로그래스바 창
+ 	m_pHappyHourEventManager = new CHappyHourEventManager(this, &m_gameEventManager);
+ 	m_pAtumDBManager->MakeAndEnqueueQuery(QT_LoadHappyHourEvent, NULL, 0, NULL);
++	if (m_pMarketDataManager != NULL && !g_pFieldGlobal->IsArenaServer())
++		m_pAtumDBManager->MakeAndEnqueueQuery(QT_OpenRivals_MarketRefresh, NULL, 0, NULL);
+ 
+ 	///////////////////////////////////////////////////////////////////////////////
+ 	// 2009-09-16 by cmkwon, 세력 초기화시 어뷰징 방지 구현 - 
+@@ -4897,6 +4900,9 @@ void CFieldIOCP::OnDoHourlyWorkIOCP(ATUM_DATE_TIME *pDateTime)
+ 
+ void CFieldIOCP::OnDoMinutelyWorkIOCP(ATUM_DATE_TIME *pDateTime)
+ {
++	if (GetListeningFlag() && m_pAtumDBManager != NULL && m_pMarketDataManager != NULL
++		&& !g_pFieldGlobal->IsArenaServer())
++		m_pAtumDBManager->MakeAndEnqueueQuery(QT_OpenRivals_MarketRefresh, NULL, 0, NULL);
+ 	///////////////////////////////////////////////////////////////////////////////
+ 	// 2006-05-30 by cmkwon
+ 	g_pFieldGlobal->ChecklRequestInCRTLib();
+@@ -5034,133 +5040,76 @@ void CFieldIOCP::OnDoMinutelyWorkIOCP(ATUM_DATE_TIME *pDateTime)
+ 
+ 	// 2014-01-03 by jhseol&bckim, 파괴경매장 - 경매 시작 및 종료
+ #ifdef SC_DESTROY_AUCTION_JHSEOL_BCKIM_SSJUNG	// - 경매 시작 및 종료
+-	if ( NULL != m_pDestroyAuctionManager && FALSE == g_pFieldGlobal->IsArenaServer() && TRUE == m_bDestroyAuctionContents )
+-	{
+-		///////////////////////////////////////////////
+-		// 경매 시작
+-		if ( FALSE == m_bDestroyAuctionInProgress )	// 경매가 종료상태 일때
+-		{
+-			///////////////////////////////////////////////
+-			// 경매 시작 준비 단계 : 등록할 파괴 아이템 시간과 경매의 시작과 종료 시간 셋팅
+-#if defined(TEST140)
+-			if ( 0 == (pDateTime->Minute) )		// 매시간 마다 
+-#else
+-			if ( 0 == (pDateTime->Hour%DESTROY_AUCTION_RUN_GAP_TIME_HOUR) )		// 3시간 마다 
+-#endif			
+-			{
+-//				if ( (*pDateTime) >= m_pDestroyAuctionManager->GetDestroyAuctionEndTime() )
+-				if ( 0 <= pDateTime->GetTimeDiffTimeInSeconds(m_pDestroyAuctionManager->GetDestroyAuctionEndTime()) )		// 처음 서버 올라갔을떄, 무조건 TRUE 아닌가 ?
+-				{
+-					m_pDestroyAuctionManager->SetItemDestroyTimeFilter();
+-					m_pDestroyAuctionManager->SetDestroyAuctionStartEndTime();
+-				}
+-			}
+-
+-			///////////////////////////////////////////////
+-			// 경매 시작 실행
+-			int tempTimeGap = pDateTime->GetTimeDiffTimeInMinutes(m_pDestroyAuctionManager->GetDestroyAuctionStartTime());  // 임시 데이터 확인용 
+-
+-			if ( *pDateTime <= m_pDestroyAuctionManager->GetDestroyAuctionStartTime())
+-//			if ( DESTROY_AUCTION_RUN_READY_TIME_MINUTE <= pDateTime->GetTimeDiffTimeInMinutes(m_pDestroyAuctionManager->GetDestroyAuctionStartTime()))	// 현재시간 - 입력시간 
+-			{
+-				CODBCStatement odbcStmt;
+-				BOOL bRet = odbcStmt.Init(g_pGlobalGameServer->GetDBServerIP(), g_pGlobalGameServer->GetDBServerPort(), g_pGlobalGameServer->GetDBServerDatabaseName(), (LPCSTR)g_pGlobalGameServer->GetODBCUID(), (LPCSTR)g_pGlobalGameServer->GetODBCPASSWORD(), g_pGlobalGameServer->GetMainWndHandle());
+-				if ( FALSE == bRet )
+-				{
+-					g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DestroyAuction Start (CFieldIOCP::OnDoMinutelyWorkIOCP) !! %s,%d %s %s\r\n"
+-						, g_pGlobalGameServer->GetDBServerIP(), g_pGlobalGameServer->GetDBServerPort(), g_pGlobalGameServer->GetDBServerDatabaseName(), (CHAR*)g_pGlobalGameServer->GetODBCUID());
+-				}
+-				else
+-				{
+-					bRet = CAtumFieldDBManager::DBLoadDestroyAuctionList(&odbcStmt, m_pDestroyAuctionManager, m_pDestroyAuctionManager->GetItemDestroyTimeFilterBegin(), m_pDestroyAuctionManager->GetItemDestroyTimeFilterEnd());
+-					if (FALSE == bRet)
+-					{
+-						g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DBLoadDestroyAuctionList fail !! \r\n");
+-					}
+-					else
+-					{
+-						m_pDestroyAuctionManager->DestroyItemListUP();
+-
+-						m_bDestroyAuctionInProgress = TRUE;		// 경매 시작함 진행상태로 변경
+-						
+-						// 2014-07-07 by bckim, 파괴경매가 시작되어도 등록된 물품이 없으면 시작 메세지를 보내지 않음. 
+-						DESTROY_AUCTION_LIST* temp = m_pDestroyAuctionManager->GetDestroyAuctionListPtr();
+-						if( NULL != temp && FALSE == temp->empty() )		// 경매물품이 있으면. 
+-						{
+-						MessageType_t msgTy = T_FC_DESTROY_AUCTION_NOTI_START;
+-							SendMessageToAllClients((BYTE*)&msgTy, SIZE_FIELD_TYPE_HEADER);
+-						}
+-						// End. 2014-07-07 by bckim, 파괴경매가 시작되어도 등록된 물품이 없으면 시작 메세지를 보내지 않음. 
+-						
+-						g_pFieldGlobal->WriteSystemLogEX(TRUE, "[NOTIFY] CFieldIOCP::OnDoMinutelyWorkIOCP, DestroyAuction Begin (%s ~ %s)\r\n"
+-							,m_pDestroyAuctionManager->GetDestroyAuctionStartTime().GetDateTimeString(STRNBUF(SIZE_MAX_SQL_DATETIME_STRING))
+-							,m_pDestroyAuctionManager->GetDestroyAuctionEndTime().GetDateTimeString(STRNBUF(SIZE_MAX_SQL_DATETIME_STRING)));
+-
+-					// 2014-05-12 by bckim, 파괴경매장 운영툴  // 경매물품 리스트 업 운영툴테이블 insert 
+-					bRet = CAtumFieldDBManager::DBInsertDestroyAuctionListUp(&odbcStmt, m_pDestroyAuctionManager);
+-					if (FALSE == bRet)
+-					{
+-						g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DBLoadDestroyAuctionList fail !! \r\n");
+-					}
+-					// End. 2014-05-12 by bckim, 파괴경매장 운영툴 
+-					}
+-				}
+-			}
+-//			g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DestroyAuction Not Runing !! \r\n");
+-		}
+-		///////////////////////////////////////////////
+-		// 경매 종료
+-		else if ( TRUE == m_bDestroyAuctionInProgress )	// 경매가 진행 상태 일때
+-		{
+-			if ( (*pDateTime) >= m_pDestroyAuctionManager->GetDestroyAuctionEndTime() )
+-			{
+-				// 진행중인 경매 종료
+-				CODBCStatement odbcStmt;
+-				BOOL bRet = odbcStmt.Init(g_pGlobalGameServer->GetDBServerIP(), g_pGlobalGameServer->GetDBServerPort(), g_pGlobalGameServer->GetDBServerDatabaseName(), (LPCSTR)g_pGlobalGameServer->GetODBCUID(), (LPCSTR)g_pGlobalGameServer->GetODBCPASSWORD(), g_pGlobalGameServer->GetMainWndHandle());
+-				if ( FALSE == bRet )
+-				{
+-					g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DestroyAuction End (CFieldIOCP::OnDoMinutelyWorkIOCP) !! %s,%d %s %s\r\n"
+-						, g_pGlobalGameServer->GetDBServerIP(), g_pGlobalGameServer->GetDBServerPort(), g_pGlobalGameServer->GetDBServerDatabaseName(), (CHAR*)g_pGlobalGameServer->GetODBCUID());
+-				}
+-				else
+-				{
+-					bRet = CAtumFieldDBManager::DBSetClearDestroyAuctionList(&odbcStmt, m_pDestroyAuctionManager, m_pDestroyAuctionManager->GetItemDestroyTimeFilterBegin(), m_pDestroyAuctionManager->GetItemDestroyTimeFilterEnd());
+-					if (FALSE == bRet)
+-					{
+-						g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DBSetClearDestroyAuctionList fail !! \r\n");
+-					}
+-					else
+-					{
+-						m_bDestroyAuctionInProgress = FALSE;	// 경매 끝남 종료상태로 변경
+-						MessageType_t msgTy = T_FC_DESTROY_AUCTION_NOTI_END;
+-						SendMessageToAllClients((BYTE*)&msgTy, SIZE_FIELD_TYPE_HEADER);
+-
+-						g_pFieldGlobal->WriteSystemLogEX(TRUE, "[NOTIFY] CFieldIOCP::OnDoMinutelyWorkIOCP, DestroyAuction End (%s ~ %s)\r\n"
+-							,m_pDestroyAuctionManager->GetDestroyAuctionStartTime().GetDateTimeString(STRNBUF(SIZE_MAX_SQL_DATETIME_STRING))
+-							,m_pDestroyAuctionManager->GetDestroyAuctionEndTime().GetDateTimeString(STRNBUF(SIZE_MAX_SQL_DATETIME_STRING)));
+-
+-						///////////////////////////////////////////////
+-						// 낙찰 로그 남기기
+-						DESTROY_AUCTION_LIST pDAuctionList;
+-						pDAuctionList.clear();
+-						m_pDestroyAuctionManager->CopyDestroyAuctionList(&pDAuctionList);
+-						DESTROY_AUCTION_ITR itr = pDAuctionList.begin();
+-						for ( ; itr != pDAuctionList.end() ; itr++ )
+-						{
+-							if ( 0 != (*itr)->CharacterUID )
+-							{
+-								INIT_MSG_WITH_BUFFER(MSG_FL_LOG_DESTROY_AUCTION_FIX, T_FL_LOG_DESTROY_AUCTION_FIX, pLogMsg, SendLogBuf);
+-								memcpy(&pLogMsg->DAuctionInfo, (*itr), sizeof(DESTROY_AUCTION_INFO));
+-								pLogMsg->DAuctionInfo.DAuctionState = AUCTION_ITEM_STATE_END;
+-								g_pFieldGlobal->SendLogFieldServer2LogServer(SendLogBuf, MSG_SIZE(MSG_FL_LOG_DESTROY_AUCTION_FIX));
+-							}
+-						}
+-					}
+-				}
+-			}
+-//			g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] CFieldIOCP::OnDoMinutelyWorkIOCP, DestroyAuction Runing !! \r\n");
+-		}
+-	}
++    if (m_pDestroyAuctionManager && !g_pFieldGlobal->IsArenaServer()
++        && m_bDestroyAuctionContents && OpenRivalsAuction().enabled)
++    {
++        if (m_bDestroyAuctionInProgress && *pDateTime>=m_pDestroyAuctionManager->GetDestroyAuctionEndTime())
++        {
++            CODBCStatement stmt;
++            if (!stmt.Init(g_pGlobalGameServer->GetDBServerIP(),g_pGlobalGameServer->GetDBServerPort(),
++                g_pGlobalGameServer->GetDBServerDatabaseName(),(LPCSTR)g_pGlobalGameServer->GetODBCUID(),
++                (LPCSTR)g_pGlobalGameServer->GetODBCPASSWORD(),g_pGlobalGameServer->GetMainWndHandle())
++                || !CAtumFieldDBManager::DBSetClearDestroyAuctionList(&stmt,m_pDestroyAuctionManager,
++                    m_pDestroyAuctionManager->GetItemDestroyTimeFilterBegin(),m_pDestroyAuctionManager->GetItemDestroyTimeFilterEnd()))
++                g_pFieldGlobal->WriteSystemLogEX(TRUE,"[ERROR] OpenRivals destruction auction could not finish.\r\n");
++            else
++            {
++                m_bDestroyAuctionInProgress=FALSE;
++                MessageType_t msg=T_FC_DESTROY_AUCTION_NOTI_END;
++                SendMessageToAllClients((BYTE*)&msg,SIZE_FIELD_TYPE_HEADER);
++                DESTROY_AUCTION_LIST lots;
++                m_pDestroyAuctionManager->CopyDestroyAuctionList(&lots);
++                for (DESTROY_AUCTION_ITR it=lots.begin(); it!=lots.end(); ++it)
++                    if ((*it)->CharacterUID)
++                    {
++                        INIT_MSG_WITH_BUFFER(MSG_FL_LOG_DESTROY_AUCTION_FIX,T_FL_LOG_DESTROY_AUCTION_FIX,log,buffer);
++                        memcpy(&log->DAuctionInfo,*it,sizeof(DESTROY_AUCTION_INFO));
++                        log->DAuctionInfo.DAuctionState=AUCTION_ITEM_STATE_END;
++                        g_pFieldGlobal->SendLogFieldServer2LogServer(buffer,MSG_SIZE(MSG_FL_LOG_DESTROY_AUCTION_FIX));
++                    }
++            }
++        }
++        ATUM_DATE_TIME cycle=*pDateTime;
++        cycle.Hour-=cycle.Hour%OpenRivalsAuction().intervalHours;
++        cycle.Minute=0;
++        cycle.Second=0;
++        BOOL due=m_pDestroyAuctionManager->HasPendingOpenRivalsAuction()
++            || (!m_pDestroyAuctionManager->HasOpenRivalsAuctionStarted() && OpenRivalsAuction().startOnBoot)
++            || (pDateTime->Hour%OpenRivalsAuction().intervalHours==0
++                && m_pDestroyAuctionManager->GetDestroyAuctionStartTime()<cycle);
++        if (!m_bDestroyAuctionInProgress && due)
++        {
++            CODBCStatement stmt;
++            if (!stmt.Init(g_pGlobalGameServer->GetDBServerIP(),g_pGlobalGameServer->GetDBServerPort(),
++                g_pGlobalGameServer->GetDBServerDatabaseName(),(LPCSTR)g_pGlobalGameServer->GetODBCUID(),
++                (LPCSTR)g_pGlobalGameServer->GetODBCPASSWORD(),g_pGlobalGameServer->GetMainWndHandle()))
++                g_pFieldGlobal->WriteSystemLogEX(TRUE,"[ERROR] OpenRivals destruction auction database unavailable.\r\n");
++            else
++            {
++                m_pDestroyAuctionManager->SetItemDestroyTimeFilter();
++                m_pDestroyAuctionManager->SetDestroyAuctionStartEndTime();
++                if (!CAtumFieldDBManager::DBLoadDestroyAuctionList(&stmt,m_pDestroyAuctionManager,
++                    m_pDestroyAuctionManager->GetItemDestroyTimeFilterBegin(),m_pDestroyAuctionManager->GetItemDestroyTimeFilterEnd()))
++                    g_pFieldGlobal->WriteSystemLogEX(TRUE,"[ERROR] OpenRivals destruction auction load failed.\r\n");
++                else
++                {
++                    m_pDestroyAuctionManager->DestroyItemListUP();
++                    if (!CAtumFieldDBManager::DBInsertDestroyAuctionListUp(&stmt,m_pDestroyAuctionManager))
++                        g_pFieldGlobal->WriteSystemLogEX(TRUE,"[ERROR] OpenRivals destruction auction activation failed.\r\n");
++                    else
++                    {
++                        m_bDestroyAuctionInProgress=TRUE;
++                        if (!m_pDestroyAuctionManager->GetDestroyAuctionListPtr()->empty())
++                        {
++                            MessageType_t msg=T_FC_DESTROY_AUCTION_NOTI_START;
++                            SendMessageToAllClients((BYTE*)&msg,SIZE_FIELD_TYPE_HEADER);
++                        }
++                        g_pFieldGlobal->WriteSystemLogEX(TRUE,"[NOTIFY] OpenRivals destruction auction started.\r\n");
++                    }
++                }
++            }
++        }
++    }
+ #endif	//#ifdef SC_DESTROY_AUCTION_JHSEOL_BCKIM_SSJUNG
+ 	// end 2014-01-03 by jhseol&bckim, 파괴경매장 - 경매 시작 및 종료
+ 
+diff --git a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
+index fb78afa..f9e38f9 100644
+--- a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
++++ b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
+@@ -4,6 +4,11 @@
+ 
+ 
+ #include "stdafx.h"
++#include "OpenRivalsNativeSaveOperation.h"
++#include "OpenRivalsDestroyAuction.h"
++#include "OpenRivalsMapMonitor.h"
++#include <float.h>
++#include <limits>
+ #include "AtumSJ.h"						// 2011-11-15 by hskim, EP4 [트리거 시스템] - 버닝맵 경험치 추가
+ #include "FieldIOCPSocket.h"
+ #include "FieldIOCP.h"
+@@ -312,6 +317,9 @@ void CFieldIOCPSocket::InitFieldIOCPSocket(void)
+ 
+ void CFieldIOCPSocket::ResetAllVariables(EnumResetVarType type)
+ {
++    static volatile LONG nextSaveSession = 0;
++    InterlockedExchange(&m_nativeSaveSession, InterlockedIncrement(&nextSaveSession));
++
+ //	DBGOUT("ResetAllVariables(%d)\r\n", type);
+ 
+ 	/*/////////////////////////////////////////////////////////////////////////
+@@ -6729,8 +6737,19 @@ int CFieldIOCPSocket::RechargeBullet(ITEM_GENERAL *pItemWeapon, BOOL bBulletCons
+ 	return nRechargeCount;
+ }
+ 
+-void CFieldIOCPSocket::SaveCurrentBulletCount(ITEM_GENERAL *pItemWeapon)
++void CFieldIOCPSocket::SaveCurrentBulletCount(ITEM_GENERAL *pItemWeapon, OpenRivalsNativeSaveOperation *save)
+ {
++    if (save)
++    {
++        if (pItemWeapon)
++        {
++            QPARAM_UPDATEITEMCOUNT *parameter = new QPARAM_UPDATEITEMCOUNT;
++            parameter->ItemUniqueNumber = pItemWeapon->UniqueNumber;
++            parameter->Count = pItemWeapon->CurrentCount;
++            save->Add(QT_UpdateItemCount, parameter);
++        }
++        return;
++    }
+ 	if (pItemWeapon != NULL)
+ 	{
+ 		////////////////////////////////////////////////////////////////////////////////
+@@ -8187,6 +8206,15 @@ BOOL CFieldIOCPSocket::OnRecvdPacketFieldServer(const char* pPacket, int nLength
+ 				}
+ 			}
+ 			break;
++		case T_FM_OPENRIVALS_NATIVE_SAVE:
++            procRes = Process_FM_OPENRIVALS_NATIVE_SAVE(pPacket, nLength, nBytesUsed);
++            break;
++		case T_FM_OPENRIVALS_MAP_SNAPSHOT:
++			if (m_PeerSocketType != ST_MONITOR_SERVER
++				|| !g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
++				return FALSE;
++			procRes = Process_FM_OPENRIVALS_MAP_SNAPSHOT(pPacket, nLength, nBytesUsed);
++			break;
+ 		case T_FM_GET_MAP_USER_COUNTS:
+ 			// 2011-11-18 by shcho, 서버다운 프리페어서버다운 제거 처리 - 등록된 IP가 아니면 처리안되도록 한다.
+ 			if(FALSE==g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
+@@ -32089,12 +32117,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+ 	{
+ 		// 바로 결과 처리한다
+ 
+-		int nExpOfCompensation = 0;		// 2007-03-06 by cmkwon, 추가함
++		LONGLONG openRivalsMissionSPI = 0;
++	int nExpOfCompensation = 0;		// 2007-03-06 by cmkwon, 추가함
+ 
+ 		// 2007-07-09 by dhjin, 퀘스트 완료시 보상 정보 추가하여 전송.
+ 		INIT_MSG_WITH_BUFFER(MSG_FC_QUEST_REQUEST_SUCCESS_RESULT, T_FC_QUEST_REQUEST_SUCCESS_RESULT, pSuccessResult, pSuccessResultBuf);
+ 		if (!ProcessQuestResult(&nExpOfCompensation, pQuestInfo, 0, pSuccessResult
+-							, (QUEST_PAY_ITEM_INFO*)(pSuccessResultBuf+MSG_SIZE(MSG_FC_QUEST_REQUEST_SUCCESS_RESULT))))
++							, (QUEST_PAY_ITEM_INFO*)(pSuccessResultBuf+MSG_SIZE(MSG_FC_QUEST_REQUEST_SUCCESS_RESULT)), &openRivalsMissionSPI))
+ 		{
+ 			SendErrorMessage(T_FC_QUEST_ACCEPT_QUEST, ERR_PROTOCOL_QUEST_RESULT_PROCESS_FAILED);
+ 			return RES_BREAK;
+@@ -32106,6 +32135,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+ 			QPARAM_DELETE_QUEST *pQDeleteQuest		= new QPARAM_DELETE_QUEST;
+ 			pQDeleteQuest->CharacterUniqueNumber	= m_character.CharacterUniqueNumber;
+ 			pQDeleteQuest->QuestIndex				= pFCharQuest->QuestIndex;
++			pQDeleteQuest->OpenRivalsRewardSPI = openRivalsMissionSPI;
++			pQDeleteQuest->OpenRivalsQuestStart = pFCharQuest->QuestPlayTimeStamp;
+ 			ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_DeleteQuest, this, m_character.AccountUniqueNumber, pQDeleteQuest);
+ 
+ 			m_mapQuest.deleteLock(pFCharQuest->QuestIndex);
+@@ -32121,6 +32152,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+ 			pQUpdateQuest->QuestIndex				= pFCharQuest->QuestIndex;
+ 			pQUpdateQuest->QuestState				= pFCharQuest->QuestState;
+ 			pQUpdateQuest->QuestProgressTimeInSecond	= this->GetTotalPlayTimeInSeconds() - pFCharQuest->QuestPlayTimeStamp;	// 2006-08-31 by cmkwon, 퀘스트 진행 시간 저장
++			pQUpdateQuest->OpenRivalsRewardSPI = openRivalsMissionSPI;
++			pQUpdateQuest->OpenRivalsQuestStart = pFCharQuest->QuestPlayTimeStamp;
+ 			ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_UpdateQuestState, this, m_character.AccountUniqueNumber, pQUpdateQuest);
+ 
+ 			// send log
+@@ -32308,8 +32341,16 @@ BOOL CFieldIOCPSocket::ProcessQuestStartAction(MapIndex_t *o_pWarpMapIndex, BOOL
+ }
+ 
+ // 2007-03-06 by cmkwon, 보상경험치를 넘기는 output 인자추가(int *o_pnExpOfCompensation)
+-BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQuestInfo, int i_nQuestResultParam/*=0*/, MSG_FC_QUEST_REQUEST_SUCCESS_RESULT * o_pQuestResult /* = NULL*/, QUEST_PAY_ITEM_INFO * o_QuestPayItemInfo/* = NULL*/)
++static LONGLONG OpenRivalsQuestSPI(CFieldItemManager &items)
++{
++	ITEM_GENERAL *money = items.GetFirstItemGeneralByItemNum(MONEY_ITEM_NUMBER);
++	return money ? money->CurrentCount : 0;
++}
++
++BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQuestInfo, int i_nQuestResultParam/*=0*/, MSG_FC_QUEST_REQUEST_SUCCESS_RESULT * o_pQuestResult /* = NULL*/, QUEST_PAY_ITEM_INFO * o_QuestPayItemInfo/* = NULL*/, LONGLONG *o_pMissionSPI)
+ {
++	const LONGLONG openRivalsSPIBefore = OpenRivalsQuestSPI(m_ItemManager);
++
+ 	*o_pnExpOfCompensation		= 0;	// 2007-03-06 by cmkwon
+ 
+ 	int i = 0;
+@@ -32523,6 +32564,9 @@ BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQ
+ // 		}
+ // 	}
+ 
++	if (o_pMissionSPI)
++		*o_pMissionSPI = max(0LL, OpenRivalsQuestSPI(m_ItemManager) - openRivalsSPIBefore);
++
+ 	if (pQuestInfo->EndPayBonusStat > 0)
+ 	{
+ 		// 보너스 스탯만 변경함		
+@@ -36937,7 +36981,7 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
+ 	ITEM_GENERAL *pItemTenderItem = m_ItemManager.GetItemGeneralByItemNumFirstCreateTimeInCharacter(DESTROY_AUCTION_TENDET_ITEM_NUM_LIMITED, ITEM_IN_CHARACTER);
+ 	// End. 2014-07-04 by bckim, 무료지급 입찰권 속성 변경 
+ 
+-	if ( NULL == pItemTenderItem )
++	if ( OpenRivalsAuction().requireChip && NULL == pItemTenderItem )
+ 	{	// 우선 기간제 입찰권이 있는지 확인 없으면 무제한 입찰권 확인
+ 		pItemTenderItem = m_ItemManager.GetFirstItemGeneralByItemNum(DESTROY_AUCTION_TENDET_ITEM_NUM_UNLIMITED, ITEM_IN_CHARACTER);
+ 		if ( NULL == pItemTenderItem )
+@@ -36971,79 +37015,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
+ 		return RES_BREAK;
+ 	}
+ 
+-	///////////////////////////////////////////////
+-	// 입찰 정보 변경
+-	ms_pFieldIOCP->m_pDestroyAuctionManager->UpdateDestroyAuctionTenderInfo(pRMsg);
+-
+-	///////////////////////////////////////////////
+-	// 입찰 로그 남기기
+-	INIT_MSG_WITH_BUFFER(MSG_FL_LOG_DESTROY_AUCTION_TENDER, T_FL_LOG_DESTROY_AUCTION_TENDER, pLogMsg, SendLogBuf);
+-	memcpy(&pLogMsg->DAuctionInfo, pDAuctionInfo, sizeof(DESTROY_AUCTION_INFO));
+-	pLogMsg->DAuctionInfo.AccountUID = m_character.AccountUniqueNumber;
+-	pLogMsg->DAuctionInfo.CharacterUID = m_character.CharacterUniqueNumber;
+-	pLogMsg->DAuctionInfo.Price = pRMsg->TenderPrice;
+-	g_pFieldGlobal->SendLogFieldServer2LogServer(SendLogBuf, MSG_SIZE(MSG_FL_LOG_DESTROY_AUCTION_TENDER));
+-	mtA.auto_unlock_cancel();
+-
+-	///////////////////////////////////////////////
+-	// 입찰권 차감
+-	// 2014-07-04 by bckim, 무료지급 입찰권 속성 변경 
+-	//m_ItemManager.UpdateItemCountByPointer(pItemTenderItem, -1, IUT_AUCTION);
+-	if ( DESTROY_AUCTION_TENDET_ITEM_NUM_LIMITED == pItemTenderItem->ItemNum )  // 카운터블 아이템이 아님. (일반 파괴아이템 )
+-	{
+-		m_ItemManager.DeleteItemFromCharacterByPointer(pItemTenderItem,IUT_USE_ITEM);
+-	}
+-	else // 카운터블 아이템 ( 프리미엄 아이템 )
+-	{
+-	m_ItemManager.UpdateItemCountByPointer(pItemTenderItem, -1, IUT_AUCTION);
+-	}
+-	// End. 2014-07-04 by bckim, 무료지급 입찰권 속성 변경 	
+-
+-	///////////////////////////////////////////////
+-	// 입찰 정보 파괴경매장 이용중인 모든 유저에게 실시간 전송
+-	mt_auto_lock mtB(&ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList);
+-
+-	// 임시 값 확인 
+-	int tmsize = ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList.size();
+-	g_pFieldGlobal->WriteSystemLogEX(TRUE, "파괴정보현황 전송대상 사이즈  (%d)\r\n",tmsize);
+-
+-	for(mtmapUID2FieldIOCPSocket::iterator itr = ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList.begin() ; itr != ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList.end() ;)
+-	{
+-		UID32_t temp = itr->first;
+-		CFieldIOCPSocket *tmp = itr->second;
+-
+-		if ( NULL != itr->second && TRUE == itr->second->IsValidCharacter(FALSE))
+-		{
+-			INIT_MSG_WITH_BUFFER(MSG_FC_DESTROY_AUCTION_TENDER_OK, T_FC_DESTROY_AUCTION_TENDER_OK, pSendOKMsg, pSendOKBuf);
+-			memcpy(pSendOKMsg, pRMsg, sizeof(MSG_FC_DESTROY_AUCTION_TENDER_OK));
+-			itr->second->SendAddData(pSendOKBuf, MSG_SIZE(MSG_FC_DESTROY_AUCTION_TENDER_OK));
+-			// 임시 값 확인 
+-			g_pFieldGlobal->WriteSystemLogEX(TRUE, "파괴정보현황 리스트 (%s)\r\n",itr->second->m_character.CharacterName);
+-			g_pFieldGlobal->WriteSystemLogEX(TRUE, "파괴정보현황 리스트 (%d)\r\n",itr->first);
+-		}
+-
+-		if(FALSE == itr->second->IsValidCharacter(FALSE))
+-		{
+-			// 임시 값 확인 
+-			g_pFieldGlobal->WriteSystemLogEX(TRUE, "파괴정보현황 IsValidCharacter (%s)\r\n",itr->second->m_character.CharacterName);
+-			itr = ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList.erase(itr);
+-			// 임시 값 확인 
+-			int tmsize2 = ms_pFieldIOCP->m_mapEnterDestroyAuctionBuildingUserSocketList.size();
+-			g_pFieldGlobal->WriteSystemLogEX(TRUE, "파괴정보현황 전송대상 사이즈  (%d)\r\n",tmsize2);
+-			continue;
+-		}
+-
+-		++itr;
+-	}
+-
+-	///////////////////////////////////////////////
+-	// 변경된 입찰 정보 DB저장
+-	MSG_FC_DESTROY_AUCTION_TENDER_REQUEST *pQParam = new MSG_FC_DESTROY_AUCTION_TENDER_REQUEST;
+-	MEMSET_ZERO(pQParam, sizeof(MSG_FC_DESTROY_AUCTION_TENDER_REQUEST));
+-	memcpy(pQParam, pRMsg, sizeof(MSG_FC_DESTROY_AUCTION_TENDER_REQUEST));
+-	ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_DestroyAuction_UpdateBiddingInfo, this, m_character.AccountUniqueNumber, pQParam);
+-
+-	return RES_RETURN_TRUE;
++    MSG_FC_DESTROY_AUCTION_TENDER_REQUEST* request=new MSG_FC_DESTROY_AUCTION_TENDER_REQUEST;
++    memcpy(request,pRMsg,sizeof(*request));
++    request->AccountUID=m_character.AccountUniqueNumber;
++    request->CharacterUID=m_character.CharacterUniqueNumber;
++    ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_DestroyAuction_UpdateBiddingInfo,
++        this,m_character.AccountUniqueNumber,request);
++    return RES_RETURN_TRUE;
+ }
+ 
+ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_GET_REQUEST(const char* pPacket, int nLength, int &nBytesUsed)
+@@ -37314,3 +37292,137 @@ int CFieldIOCPSocket::GetCombatPower()
+ }
+ // end 2014-03-14 by jekim, 전투력 로그 추가
+ 
++
++
++ProcessResult CFieldIOCPSocket::Process_FM_OPENRIVALS_MAP_SNAPSHOT(
++    const char* pPacket, int nLength, int &nBytesUsed)
++{
++    if (m_PeerSocketType != ST_MONITOR_SERVER
++        || !g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
++        return RES_RETURN_FALSE;
++
++    static volatile LONG nextSnapshot = 0;
++    OpenRivalsMapMonitorHeader snapshot = {};
++    snapshot.snapshot_id = static_cast<uint32_t>(InterlockedIncrement(&nextSnapshot));
++    snapshot.player_x = std::numeric_limits<float>::quiet_NaN();
++    snapshot.player_z = snapshot.player_x;
++    OpenRivalsMapMonitorRequest request = {};
++    std::vector<OpenRivalsMapMonitorMonster> monsters;
++    MAP_CHANNEL_INDEX playerMap = {};
++    float playerX = snapshot.player_x, playerZ = snapshot.player_z;
++    bool playerAvailable = false;
++
++    if (nLength - nBytesUsed != sizeof(request))
++    {
++        snapshot.status = OPENRIVALS_MAP_MONITOR_INVALID_REQUEST;
++        nBytesUsed = nLength;
++    }
++    else
++    {
++        memcpy(&request, pPacket + nBytesUsed, sizeof(request));
++        nBytesUsed += sizeof(request);
++        snapshot.map_id = request.map_id;
++        snapshot.channel = request.channel;
++        if (!request.map_id && !request.character_uid)
++            snapshot.status = OPENRIVALS_MAP_MONITOR_INVALID_REQUEST;
++        else
++        {
++            // Socket objects are pooled. Keep the UID registry stable while copying
++            // and verify the UID again to exclude a disconnected/reused socket.
++            mt_auto_lock characterLock(&ms_pFieldIOCP->m_mapCharacterUniqueNumber);
++            CFieldIOCPSocket *player = ms_pFieldIOCP->m_mapCharacterUniqueNumber.findLock(request.character_uid);
++            if (player && player->IsValidCharacter(FALSE)
++                && player->m_character.CharacterUniqueNumber == request.character_uid)
++            {
++                playerMap = player->m_character.MapChannelIndex;
++                playerX = player->m_character.PositionVector.x;
++                playerZ = player->m_character.PositionVector.z;
++                playerAvailable = true;
++            }
++            if (!request.map_id)
++            {
++                if (!playerAvailable)
++                    snapshot.status = OPENRIVALS_MAP_MONITOR_CHARACTER_UNAVAILABLE;
++                else
++                {
++                    snapshot.map_id = playerMap.MapIndex;
++                    snapshot.channel = playerMap.ChannelIndex;
++                }
++            }
++        }
++    }
++
++    if (snapshot.status == OPENRIVALS_MAP_MONITOR_OK)
++    {
++        CMapProject *project = ms_pFieldIOCP->GetMapWorkspace()->GetMapProjectByMapIndex(snapshot.map_id);
++        CMapChannel *channel = project ? project->GetMapChannelByIndex(snapshot.channel, TRUE) : NULL;
++        if (!channel)
++            snapshot.status = OPENRIVALS_MAP_MONITOR_MAP_UNAVAILABLE;
++        else
++        {
++            snapshot.world_width = static_cast<float>(project->m_sXSize) * SIZE_MAP_TILE_SIZE;
++            snapshot.world_height = static_cast<float>(project->m_sYSize) * SIZE_MAP_TILE_SIZE;
++            if (!_finite(snapshot.world_width) || !_finite(snapshot.world_height)
++                || snapshot.world_width <= 0 || snapshot.world_height <= 0)
++                snapshot.status = OPENRIVALS_MAP_MONITOR_MAP_UNAVAILABLE;
++            else
++            {
++                if (playerAvailable && playerMap.MapIndex == snapshot.map_id
++                    && playerMap.ChannelIndex == snapshot.channel
++                    && _finite(playerX) && _finite(playerZ)
++                    && playerX >= 0 && playerX < snapshot.world_width
++                    && playerZ >= 0 && playerZ < snapshot.world_height)
++                {
++                    snapshot.player_x = playerX;
++                    snapshot.player_z = playerZ;
++                }
++                // Creation, deletion, kind changes and position/state writes use
++                // this registry lock. Never queue network output while holding it.
++                mt_auto_lock monsterLock(&channel->m_mtvectorMonsterPtr);
++                monsters.reserve(channel->m_mtvectorMonsterPtr.size());
++                for (size_t i = 0; i < channel->m_mtvectorMonsterPtr.size(); ++i)
++                {
++                    CMonster *monster = channel->m_mtvectorMonsterPtr[i];
++                    if (!monster || monster->m_enMonsterState != MS_PLAYING
++                        || !monster->MonsterInfoPtr || !monster->IsValidMonster(TRUE)
++                        || monster->GetMonsterDeadFlag())
++                        continue;
++                    const float x = monster->PositionVector.x;
++                    const float z = monster->PositionVector.z;
++                    if (!_finite(x) || !_finite(z) || x < 0 || z < 0
++                        || x >= snapshot.world_width || z >= snapshot.world_height)
++                        continue;
++                    OpenRivalsMapMonitorMonster record;
++                    record.runtime_index = monster->MonsterIndex;
++                    record.kind = monster->MonsterInfoPtr->MonsterUnitKind;
++                    record.x = x;
++                    record.z = z;
++                    monsters.push_back(record);
++                }
++            }
++        }
++    }
++    if (monsters.size() > 0xffff)
++    {
++        // The wire total is uint16; fail explicitly rather than truncate a map.
++        monsters.clear();
++        snapshot.status = OPENRIVALS_MAP_MONITOR_INVALID_REQUEST;
++    }
++    snapshot.total_monsters = static_cast<uint16_t>(monsters.size());
++    static volatile LONG capabilityLogged = 0;
++    if (snapshot.status == OPENRIVALS_MAP_MONITOR_OK
++        && InterlockedCompareExchange(&capabilityLogged, 1, 0) == 0)
++        g_pFieldGlobal->WriteSystemLogEX(FALSE, "[Notify] OPENRIVALS_MAP_MONITOR_V1 enabled\r\n");
++    unsigned int offset = 0;
++    do
++    {
++        char packet[OPENRIVALS_MAP_MONITOR_PACKET_LIMIT];
++        const size_t size = OpenRivalsMapMonitorWriteChunk(packet, snapshot,
++            monsters.empty() ? NULL : &monsters[0], static_cast<uint16_t>(offset));
++        SendAddData(packet, static_cast<int>(size));
++        offset += static_cast<unsigned int>((size - 2 - sizeof(snapshot)) / sizeof(OpenRivalsMapMonitorMonster));
++    } while (offset < monsters.size());
++    return RES_RETURN_TRUE;
++}
++
++#include "OpenRivalsNativeSaveMonitor.inl"
+diff --git a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.h b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.h
+index 69566ae..a786889 100644
+--- a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.h
++++ b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.h
+@@ -227,6 +227,7 @@ typedef enum
+ #define FMTT_GUILD_IN_MAP			((BitFlag16_t)0x0010)	// 같은 맵의 모든 길드원, FMTT_GUILD_IN_RANGE 포함
+ #define FMTT_P2P_PK					((BitFlag16_t)0x0020)	// 1:1 전투 상대
+ 
++struct OpenRivalsNativeSaveOperation;
+ class CFieldMonster;
+ class CGuildItemManager;
+ class CPCBangIPManager;
+@@ -568,7 +569,7 @@ public:
+ 	inline CS_State GetClientState(void);
+ 	inline void SetClientState(CS_State csState);
+ 	void CharacterGameEndRoutine(void);
+-	BOOL CharacterSaveCriticalData(BOOL i_bSynchExec = FALSE);
++	BOOL CharacterSaveCriticalData(BOOL i_bSynchExec = FALSE, OpenRivalsNativeSaveOperation *save = NULL);
+ 	BOOL CharacterGameStartRoutine(GameStartType type);
+ 	BOOL CheckCurrentMapOnGameStart(void);	// 2007-12-26 by cmkwon, CurrentMap 체크 시스템 수정 - CFieldIOCPSocket::CheckCurrentMapOnGameStart() 추가
+ 	void CharacterDeadRoutine(BYTE damageType, CFieldMonster *i_pAttackMonster=NULL, CFieldIOCPSocket *i_pAttackUser=NULL);	// 캐릭터가 죽고 GameEndRoutine() 혹은 DEAD_GAMESTART 하기 이전(사이)에 처리될 사항들
+@@ -615,7 +616,7 @@ public:
+ 	BOOL IsGoToInfluenceCity(BYTE i_byCharInfluenceTy, INT i_nMapInfluenceTy);
+ 	BOOL IsValidGuild(void);
+ 	void StoreDB_QPARAM_CHARACTER_CHANGE_STAT(void);
+-	void StoreExperienceDelayStore(void);
++	void StoreExperienceDelayStore(OpenRivalsNativeSaveOperation *save = NULL);
+ 
+ 	// 캐릭터 속성 변경
+ 	// 2012-10-12 by jhjang 해피 아워 경험치 보너스 시스템 리뉴얼
+@@ -774,7 +775,7 @@ public:
+ 	//int OnSecondaryAttack(int shotCount);	// 2형 무기 발사시 처리해야 할 것들: shotnum, multinum, reattacktime, HP회복량감소, 탄통 등 처리, currentBulletCount = -1이면 처리 안 함, check: currentBulletCount 불필요하다고 결정되면 완전해 제거하기, 20031203, kelovon
+ 	int OnSecondaryAttack( int shotCount, BYTE i_atktype = NULL );	// 2형 무기 발사시 처리해야 할 것들: shotnum, multinum, reattacktime, HP회복량감소, 탄통 등 처리, currentBulletCount = -1이면 처리 안 함, check: currentBulletCount 불필요하다고 결정되면 완전해 제거하기, 20031203, kelovon
+ 	int RechargeBullet(ITEM_GENERAL *pItemWeapon, BOOL bBulletConsumption = TRUE, BYTE i_byRechargeBulletTy=BULLET_RECHARGE_TYPE_NORMAL);		// 2007-08-07 by cmkwon, 1형/2형 무기 총알 충전 아이템 구현 - 인자 추가, // 탄창 채움, returns(recharge된 총알의 수, 0이면 recharge 안 됨)
+-	void SaveCurrentBulletCount(ITEM_GENERAL *pItemWeapon);				// 현재의 총알 수를 DB에 저장함
++	void SaveCurrentBulletCount(ITEM_GENERAL *pItemWeapon, OpenRivalsNativeSaveOperation *save = NULL);				// 현재의 총알 수를 DB에 저장함
+ 	void SaveCurrentEndurance(ITEM_GENERAL *i_pItem);					// 현재의 Endurance를 DB에 저장함
+ 	BYTE CalcDamageKind(float fDistance, float fDistanceVar = 0.0f);	// 아이템을 공격할 때는 fDistanceVar를 증가시킴
+ // 2006-12-04 by dhjin, 체프 사출로 인하여 기존에 더미 소스 변경.	static float ApplyDummyDamage(ITEM *i_pAttackItem, float i_fDamage, UINT i_nItemFieldIndex, CFieldIOCPSocket *i_pTargetSocket, CHARACTER *i_pTargetCharacter);
+@@ -1042,7 +1043,7 @@ public:
+ 	
+ 	BOOL ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQuestInfo, int i_nQuestResultParam=0
+ 							, MSG_FC_QUEST_REQUEST_SUCCESS_RESULT * o_pQuestResult = NULL
+-							, QUEST_PAY_ITEM_INFO * o_QuestPayItemInfo = NULL);
++							, QUEST_PAY_ITEM_INFO * o_QuestPayItemInfo = NULL, LONGLONG *o_pMissionSPI = NULL);
+ 	BOOL ProcessQuestStartAction(MapIndex_t *o_pWarpMapIndex, BOOL *o_pbPartyWarp, CQuest *pQuestInfo);
+ 	BOOL InsertQuestPayItem(QUEST_PAY_ITEM *i_pQuestPayItem);
+ 	BOOL IsExistQuestCityWar(void);
+@@ -1739,6 +1740,9 @@ private:
+ 	ProcessResult Process_FM_PING(const char* pPacket, int nLength, int &nBytesUsed);
+ 	ProcessResult Process_FM_PRINTMAP(const char* pPacket, int nLength, int &nBytesUsed);
+ 	*/
++	ProcessResult Process_FM_OPENRIVALS_NATIVE_SAVE(const char* pPacket, int nLength, int &nBytesUsed);
++	volatile LONG m_nativeSaveSession;
++	ProcessResult Process_FM_OPENRIVALS_MAP_SNAPSHOT(const char* pPacket, int nLength, int &nBytesUsed);
+ 	ProcessResult Process_FC_CONNECT_LOGIN(const char* pPacket, int nLength, int &nBytesUsed);
+ 	ProcessResult Process_FC_CONNECT_NETWORK_CHECK(const char* pPacket, int nLength, int &nBytesUsed);		// 2008-02-15 by cmkwon, Client<->FieldServer 간 네트워크 상태 체크 - 
+ 	ProcessResult Process_FC_CONNECT_ARENASERVER_LOGIN(const char* pPacket, int nLength, int &nBytesUsed);		// 2007-12-28 by dhjin,  아레나 통합 -
+diff --git a/Server/GameServer/FieldServer/Main/FieldIOCPSocket2.cpp b/Server/GameServer/FieldServer/Main/FieldIOCPSocket2.cpp
+index 9618454..e44c545 100644
+--- a/Server/GameServer/FieldServer/Main/FieldIOCPSocket2.cpp
++++ b/Server/GameServer/FieldServer/Main/FieldIOCPSocket2.cpp
+@@ -3,6 +3,7 @@
+ //////////////////////////////////////////////////////////////////////
+ 
+ #include "stdafx.h"
++#include "OpenRivalsNativeSaveOperation.h"
+ #include "FieldIOCPSocket.h"
+ #include "FieldIOCP.h"
+ #include "LogWinSocket.h"
+@@ -19719,7 +19720,7 @@ BOOL CFieldIOCPSocket::CheckCurrentMapOnGameStart(void)
+ }
+ 
+ 
+-BOOL CFieldIOCPSocket::CharacterSaveCriticalData(BOOL i_bSynchExec /* = FALSE */)
++BOOL CFieldIOCPSocket::CharacterSaveCriticalData(BOOL i_bSynchExec /* = FALSE */, OpenRivalsNativeSaveOperation *save)
+ {
+ 	if(g_pFieldGlobal->IsArenaServer())
+ 	{// 2008-01-31 by dhjin, 아레나 서버에서는 저장하지 않는다.
+@@ -19740,20 +19741,20 @@ BOOL CFieldIOCPSocket::CharacterSaveCriticalData(BOOL i_bSynchExec /* = FALSE */
+ 
+ 	///////////////////////////////////////////////////////////////////////////
+ 	// DB에 현재의 Bullet Count를 저장한다.
+-	SaveCurrentBulletCount((ITEM_GENERAL*)m_ItemProwOut.ItemNum);	// 1형 무기
+-	SaveCurrentBulletCount((ITEM_GENERAL*)m_ItemWingOut.ItemNum);	// 2형 무기
++	SaveCurrentBulletCount((ITEM_GENERAL*)m_ItemProwOut.ItemNum, save);	// 1형 무기
++	SaveCurrentBulletCount((ITEM_GENERAL*)m_ItemWingOut.ItemNum, save);	// 2형 무기
+ 
+ 	///////////////////////////////////////////////////////////////////////////
+ 	// 카운터블 아이템 카운트가 다른것만 저장한다
+-	m_ItemManager.StoreCountableItem();
++	m_ItemManager.StoreCountableItem(save);
+ 
+ 	///////////////////////////////////////////////////////////////////////////////
+ 	// 2006-05-21 by cmkwon, 경험치 지연저장 시스템
+-	this->StoreExperienceDelayStore();
++	this->StoreExperienceDelayStore(save);
+ 
+ 	///////////////////////////////////////////////////////////////////////////////
+ 	// 사용 시간 제한 아이템 사용시간 계산하여 DB에 저장
+-	m_ItemManager.StoreTimeStampUsingTimeLimitedIteList();
++	m_ItemManager.StoreTimeStampUsingTimeLimitedIteList(save);
+ 
+ 	///////////////////////////////////////////////////////////////////////////////
+ 	// 중요 데이타 모두 저장
+@@ -19795,9 +19796,13 @@ BOOL CFieldIOCPSocket::CharacterSaveCriticalData(BOOL i_bSynchExec /* = FALSE */
+ 		pQCharacData->PCBangTotalPlayTime = max(0, pQCharacData->PCBangTotalPlayTime-120);	// 2분을 빼서 저장한다
+ 	}
+ 
+-	this->m_atimeLastGameEndDate					= pQCharacData->LastGameEndDate;					// 2006-11-16 by cmkwon
++	if (!save) this->m_atimeLastGameEndDate					= pQCharacData->LastGameEndDate;					// 2006-11-16 by cmkwon
+ 
+-	if (i_bSynchExec)
++	if (save)
++	{
++		save->Add(QT_SaveCharacterCriticalData, pQCharacData);
++	}
++	else if (i_bSynchExec)
+ 	{
+ 		// Synchronous Execution
+ 		ms_pFieldIOCP->m_pAtumDBManager->ExecuteQuery(QT_SaveCharacterCriticalData, this, pQCharacData);
+@@ -21215,8 +21220,17 @@ void CFieldIOCPSocket::StoreDB_QPARAM_CHARACTER_CHANGE_STAT(void)
+ /// \param		
+ /// \return		
+ ///////////////////////////////////////////////////////////////////////////////
+-void CFieldIOCPSocket::StoreExperienceDelayStore(void)
++void CFieldIOCPSocket::StoreExperienceDelayStore(OpenRivalsNativeSaveOperation *save)
+ {
++    if (save)
++    {
++        QPARAM_CHARACTER_CHANGE_EXP *parameter = new QPARAM_CHARACTER_CHANGE_EXP;
++        parameter->CharacterUniqueNumber = m_character.CharacterUniqueNumber;
++        parameter->Experience = m_character.Experience;
++        save->Add(QT_ChangeExp, parameter);
++        return;
++    }
++
+ 	if(m_character.Experience != m_ExperienceDelayStore)
+ 	{
+ 		///////////////////////////////////////////////////////////////////////////////
+@@ -24204,7 +24218,7 @@ Err_t CFieldIOCPSocket::CashItem_Wikigames(INT *o_pTotalMoney, INT *o_pMCash, IN
+ 		sprintf(tmBReq.szItemNum, "%d", i_pItem->ItemNum);
+ 		STRNCPY_MEMSET(tmBReq.szItemName, i_pItem->ItemName, SIZE_MAX_ITEM_NAME);
+ 		tmBReq.nBuyItemCount		= 1;					// 구매 카운트
+-		tmBReq.nItemUnitPrice		= i_pItem->CashPrice;	// 1개당 가격
++		tmBReq.nItemUnitPrice		= i_nTotalPrice;	// 1개당 가격
+ 
+ 		///////////////////////////////////////////////////////////////////////////////
+ 		// 2008-08-14 by cmkwon, 캐나다 Wikigames_Eng 선물하기 기능 구현 - 선물받는 사람 설정하기
+@@ -28155,12 +28169,13 @@ ProcessResult CFieldIOCPSocket::CheckQuestRequestSuccessAndSendResult(CFieldChar
+ 	}
+ 	
+ 	// 퀘스트 완료 조건 만족 체크
++	LONGLONG openRivalsMissionSPI = 0;
+ 	int nExpOfCompensation = 0;		// 2007-03-06 by cmkwon, 추가함
+ 
+ 	// 2007-07-09 by dhjin, 퀘스트 완료시 보상 정보 추가하여 전송.
+ 	INIT_MSG_WITH_BUFFER(MSG_FC_QUEST_REQUEST_SUCCESS_RESULT, T_FC_QUEST_REQUEST_SUCCESS_RESULT, pSuccessResult, pSuccessResultBuf);
+ 	if (FALSE == ProcessQuestResult(&nExpOfCompensation, i_pFCharQuest->GetQuestInfo(), i_pQuestSuccess->QuestResult, pSuccessResult
+-									, (QUEST_PAY_ITEM_INFO*)(pSuccessResultBuf+MSG_SIZE(MSG_FC_QUEST_REQUEST_SUCCESS_RESULT))))
++									, (QUEST_PAY_ITEM_INFO*)(pSuccessResultBuf+MSG_SIZE(MSG_FC_QUEST_REQUEST_SUCCESS_RESULT)), &openRivalsMissionSPI))
+ 	{
+ 		if(i_bSendErrorMessage)
+ 		{
+@@ -28175,6 +28190,8 @@ ProcessResult CFieldIOCPSocket::CheckQuestRequestSuccessAndSendResult(CFieldChar
+ 		QPARAM_DELETE_QUEST *pQDeleteQuest		= new QPARAM_DELETE_QUEST;
+ 		pQDeleteQuest->CharacterUniqueNumber	= m_character.CharacterUniqueNumber;
+ 		pQDeleteQuest->QuestIndex				= i_pFCharQuest->QuestIndex;
++		pQDeleteQuest->OpenRivalsRewardSPI = openRivalsMissionSPI;
++		pQDeleteQuest->OpenRivalsQuestStart = i_pFCharQuest->QuestPlayTimeStamp;
+ 		ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_DeleteQuest, this, m_character.AccountUniqueNumber, pQDeleteQuest);
+ 
+ 		m_mapQuest.deleteLock(i_pFCharQuest->QuestIndex);
+@@ -28190,6 +28207,8 @@ ProcessResult CFieldIOCPSocket::CheckQuestRequestSuccessAndSendResult(CFieldChar
+ 		pQUpdateQuest->QuestIndex				= i_pFCharQuest->QuestIndex;
+ 		pQUpdateQuest->QuestState				= i_pFCharQuest->QuestState;
+ 		pQUpdateQuest->QuestProgressTimeInSecond	= this->GetTotalPlayTimeInSeconds() - i_pFCharQuest->QuestPlayTimeStamp;	// 2006-08-31 by cmkwon, 퀘스트 진행 시간 저장
++		pQUpdateQuest->OpenRivalsRewardSPI = openRivalsMissionSPI;
++		pQUpdateQuest->OpenRivalsQuestStart = i_pFCharQuest->QuestPlayTimeStamp;
+ 		ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_UpdateQuestState, this, m_character.AccountUniqueNumber, pQUpdateQuest);
+ 	}
+ 	
+diff --git a/Server/GameServer/FieldServer/Main/FieldItemManager.cpp b/Server/GameServer/FieldServer/Main/FieldItemManager.cpp
+index 6bf2e19..f59ccc7 100644
+--- a/Server/GameServer/FieldServer/Main/FieldItemManager.cpp
++++ b/Server/GameServer/FieldServer/Main/FieldItemManager.cpp
+@@ -1,4 +1,5 @@
+ #include "stdafx.h"
++#include "OpenRivalsNativeSaveOperation.h"
+ #include "FieldItemManager.h"
+ #include "FieldIOCP.h"
+ #include "AtumError.h"
+@@ -3515,7 +3516,7 @@ void CFieldItemManager::CheckExpireUsingTimeLimitedItemList(UID64_t i_itemUID/*=
+ /// \param		
+ /// \return		
+ ///////////////////////////////////////////////////////////////////////////////
+-void CFieldItemManager::StoreTimeStampUsingTimeLimitedIteList(void)
++void CFieldItemManager::StoreTimeStampUsingTimeLimitedIteList(OpenRivalsNativeSaveOperation *save)
+ {
+ 	mt_auto_lock igLock(&m_mapItemGeneral);
+ 
+@@ -3523,6 +3524,15 @@ void CFieldItemManager::StoreTimeStampUsingTimeLimitedIteList(void)
+ 	for(int i=0; i < m_vectUsingGeneralItem.size(); i++)
+ 	{
+ 		ITEM_GENERAL *pItemGen		= m_vectUsingGeneralItem[i];
++        if (save)
++        {
++            QPARAM_UPDATE_ITEM_USINGTIMESTAMP *parameter = new QPARAM_UPDATE_ITEM_USINGTIMESTAMP;
++            parameter->ItemUniqueNumber = pItemGen->UniqueNumber;
++            parameter->UsingTimeStamp1 = pItemGen->UsingTimeStamp
++                + atimeCur.GetTimeDiffTimeInSeconds(pItemGen->UsingStartTime);
++            save->Add(QT_UpdateItemUsingTimeStamp, parameter);
++            continue;
++        }
+ 		pItemGen->UsingTimeStamp	= pItemGen->UsingTimeStamp + atimeCur.GetTimeDiffTimeInSeconds(pItemGen->UsingStartTime);
+ 		pItemGen->UsingStartTime	= atimeCur;
+ 		
+@@ -3639,14 +3649,27 @@ BOOL CFieldItemManager::DeleteDelayStoredItemInfoByItemUID(UID64_t i_n64ItemUID)
+ 	return FALSE;
+ }
+ 
+-BOOL CFieldItemManager::StoreCountableItem(void)
++BOOL CFieldItemManager::StoreCountableItem(OpenRivalsNativeSaveOperation *save)
+ {
+ 	mt_auto_lock igLock(&m_mapItemGeneral);
+ 	
+ 	mtmapUID2ItemGeneral::iterator itr(m_mapItemGeneral.begin());
+ 	for(; itr != m_mapItemGeneral.end(); itr++)
+ 	{
+-		ITEM_GENERAL *pItemGen = itr->second;		
++		ITEM_GENERAL *pItemGen = itr->second;
++        if (save)
++        {
++            // Force a full retry snapshot, including normally eager countables.
++            // Never advance nStoredItemCounts for an uncommitted operation.
++            if (IsDelayStoreItem(pItemGen->ItemInfo) || IS_COUNTABLE_ITEM(pItemGen->ItemInfo->Kind))
++            {
++                QPARAM_UPDATEITEMCOUNT *parameter = new QPARAM_UPDATEITEMCOUNT;
++                parameter->ItemUniqueNumber = pItemGen->UniqueNumber;
++                parameter->Count = pItemGen->CurrentCount;
++                save->Add(QT_UpdateItemCount, parameter);
++            }
++            continue;
++        }		
+ 		if(IsDelayStoreItem(pItemGen->ItemInfo))
+ 		{
+ 			BOOL bStore2DB = FALSE;
+diff --git a/Server/GameServer/FieldServer/Main/FieldItemManager.h b/Server/GameServer/FieldServer/Main/FieldItemManager.h
+index c4da579..99e0c34 100644
+--- a/Server/GameServer/FieldServer/Main/FieldItemManager.h
++++ b/Server/GameServer/FieldServer/Main/FieldItemManager.h
+@@ -21,6 +21,8 @@ typedef vector<SDelayStoreItemInfo>		vectDelayStoreItemInfo;
+ //typedef vector<ITEM_GENERAL*>			vectITEM_GENERALPtr;
+ 
+ class CParamFactor;
++struct OpenRivalsNativeSaveOperation;
++
+ class CFieldItemManager : public CFieldDataManager
+ {
+ 
+@@ -174,7 +176,7 @@ public:
+ 	ITEM_GENERAL * Stop8StoreFromUsingTimeLimitedItemList(ITEM_GENERAL *i_pItemGen, BOOL i_bDeleteUsingTimeLimitedItem);
+ 	void ResetTimeStampUsingTimeLimitedItemList(BOOL i_bAfterArena = FALSE);			// 2008-02-01 by dhjin, 아레나 통합 - 아레나 종료후 게임서버에서 시작시 체크 비트 추가
+ 	void CheckExpireUsingTimeLimitedItemList(UID64_t i_itemUID=INVALID_UID64);
+-	void StoreTimeStampUsingTimeLimitedIteList(void);
++	void StoreTimeStampUsingTimeLimitedIteList(OpenRivalsNativeSaveOperation *save = NULL);
+ 	BOOL IsExistAlreadyUsingItemByDestParameter1(DestParam_t i_DestParameter);		// 2011-08-01 by hskim, 파트너 시스템 2차 - 자료형 변경 (DestParameter - 255 -> 32767 지원)
+ 	BOOL IsExistAlreadyUsingItemByItemNum(int i_nItemNum);
+ 	BOOL DeleteUsingTimeLimitedItemList(int i_nItemNum);
+@@ -199,7 +201,7 @@ public:
+ 	SDelayStoreItemInfo *FindDelayStoredItemInfoByItemUID(UID64_t i_n64ItemUID);
+ 	BOOL SetDelayStoredItemCounts(ITEM_GENERAL *i_pItemG);
+ 	BOOL DeleteDelayStoredItemInfoByItemUID(UID64_t i_n64ItemUID);
+-	BOOL StoreCountableItem(void);
++	BOOL StoreCountableItem(OpenRivalsNativeSaveOperation *save = NULL);
+ 		
+ 	static BOOL IsDelayStoreItem(ITEM *i_pItem);
+ 
+diff --git a/Server/GameServer/FieldServer/Main/FieldMapChannel.cpp b/Server/GameServer/FieldServer/Main/FieldMapChannel.cpp
+index 0299367..cfde42e 100644
+--- a/Server/GameServer/FieldServer/Main/FieldMapChannel.cpp
++++ b/Server/GameServer/FieldServer/Main/FieldMapChannel.cpp
+@@ -406,7 +406,10 @@ BOOL CFieldMapChannel::FieldOnMonsterMove(MSG_FN_MONSTER_MOVE *pMove)
+ 		tmVector3Pos.x, tmVector3Pos.z, ptmFMonster->MonsterIndex);
+ 
+ 	// update position
+-	ptmFMonster->PositionVector	= A2DX(pMove->PositionVector);
++	{
++		mt_auto_lock positionLock(&m_mtvectorMonsterPtr);
++		ptmFMonster->PositionVector = A2DX(pMove->PositionVector);
++	}
+ 	D3DXVec3Normalize(&ptmFMonster->TargetVector, &(A2DX(pMove->TargetVector)));
+ 
+ 	///////////////////////////////////////////////////////////////////////////
+@@ -1085,9 +1088,12 @@ void CFieldMapChannel::OnMonsterDeadFieldMapChannel(CFieldMonster *i_pFMonster)
+ 
+ 	///////////////////////////////////////////////////////////////////
+ 	// 몬스터의 BodyCondition을 NPCServer와 주위 캐릭터에게 전송한다
+-	i_pFMonster->BodyCondition		= 0;
+-	SET_BODYCON_BIT(i_pFMonster->BodyCondition, BODYCON_DEAD_MASK);
+-	i_pFMonster->m_enMonsterState	= MS_DEAD;
++	{
++		mt_auto_lock stateLock(&m_mtvectorMonsterPtr);
++		i_pFMonster->BodyCondition = 0;
++		SET_BODYCON_BIT(i_pFMonster->BodyCondition, BODYCON_DEAD_MASK);
++		i_pFMonster->m_enMonsterState = MS_DEAD;
++	}
+ 	this->FieldSendMonsterChangeInfo(i_pFMonster, T_FN_MONSTER_CHANGE_BODYCONDITION);
+ 
+ 	///////////////////////////////////////////////////////////////////////////////
+diff --git a/Server/GameServer/FieldServer/Main/MarketDataManager.cpp b/Server/GameServer/FieldServer/Main/MarketDataManager.cpp
+index 28fb602..02773de 100644
+--- a/Server/GameServer/FieldServer/Main/MarketDataManager.cpp
++++ b/Server/GameServer/FieldServer/Main/MarketDataManager.cpp
+@@ -24,11 +24,11 @@ MARKET_LIST* CMarketDataManager::GetMarketListPtr()
+ 
+ void CMarketDataManager::CopyMarketList(MARKET_LIST *o_MarketList)
+ {
++	mt_auto_lock mtMarket(&m_vectMarketPtr);
+ 	if( TRUE == m_vectMarketPtr.empty() )
+ 	{
+ 		return;
+ 	}
+-	mt_auto_lock mtMarket(&m_vectMarketPtr);
+ 	o_MarketList->assign(m_vectMarketPtr.begin(), m_vectMarketPtr.end());
+ //	*o_MarketList = m_vectMarketPtr;
+ }
+@@ -50,6 +50,36 @@ void CMarketDataManager::UpdateMarket(UID64_t i_nMarketUID, BYTE i_nMarketState)
+ 	}
+ }
+ 
++void CMarketDataManager::SynchronizeServerMarket(const MARKET_INFO &i_MarketItem)
++{
++	mt_auto_lock mtMarket(&m_vectMarketPtr);
++	MARKET_ITR itr = find_if(m_vectMarketPtr.begin(), m_vectMarketPtr.end(),
++		MARKET_LIST_MarketUID_Find_Object(i_MarketItem.MarketUID));
++	if (itr != m_vectMarketPtr.end())
++	{
++		// Connected clients retain these pointers. Never replace or recycle them.
++		if (i_MarketItem.MarketState != MARKET_STATE_SELL)
++			(*itr)->MarketState = i_MarketItem.MarketState;
++	}
++	else if (i_MarketItem.MarketState == MARKET_STATE_SELL)
++	{
++		MARKET_INFO copy = i_MarketItem;
++		m_vectMarketPtr.push_back(new MARKET_INFO(&copy));
++	}
++}
++
++BOOL CMarketDataManager::ServerMarketExpenses(MARKET_INFO *pMarketItem, CFieldIOCPSocket *pBuyer)
++{
++	if (pMarketItem == NULL || pBuyer == NULL || pMarketItem->MoneyType != MARKET_MONEY_TYPE_SPI)
++		return FALSE;
++	ITEM_GENERAL *pMoney = pBuyer->m_ItemManager.GetFirstItemGeneralByItemNum(MONEY_ITEM_NUMBER, ITEM_IN_CHARACTER);
++	if (pMoney == NULL || pMarketItem->Price <= 0 || pMoney->CurrentCount < pMarketItem->Price)
++		return FALSE;
++	// SQL has atomically paid for and transferred this server-owned item.
++	return pBuyer->m_ItemManager.UpdateItemCountByPointer(pMoney, -pMarketItem->Price,
++		IUT_MARKET, ITEM_IN_CHARACTER, FALSE, TRUE);
++}
++
+ MARKET_INFO* CMarketDataManager::GetpMarketInfo(UID64_t i_nMarketUID)
+ {
+ 	mt_auto_lock mtMarket(&m_vectMarketPtr);
+diff --git a/Server/GameServer/FieldServer/Main/MarketDataManager.h b/Server/GameServer/FieldServer/Main/MarketDataManager.h
+index f106810..2a305f1 100644
+--- a/Server/GameServer/FieldServer/Main/MarketDataManager.h
++++ b/Server/GameServer/FieldServer/Main/MarketDataManager.h
+@@ -11,6 +11,8 @@ public:
+ 	void CopyMarketList(MARKET_LIST *o_MarketList);
+ 	void InsertMarket(MARKET_INFO i_MarketItem);
+ 	void UpdateMarket(UID64_t i_nMarketUID, BYTE i_nMarketState);
++	void SynchronizeServerMarket(const MARKET_INFO &i_MarketItem);
++	BOOL ServerMarketExpenses(MARKET_INFO *pMarketItem, CFieldIOCPSocket *pBuyer);
+ 	
+ 	MARKET_INFO* GetpMarketInfo(UID64_t i_nMarketUID);
+ 
+diff --git a/Server/GameServer/NPCServer/Main/NPCMapChannel.cpp b/Server/GameServer/NPCServer/Main/NPCMapChannel.cpp
+index 934afd0..1a593cc 100644
+--- a/Server/GameServer/NPCServer/Main/NPCMapChannel.cpp
++++ b/Server/GameServer/NPCServer/Main/NPCMapChannel.cpp
+@@ -12,6 +12,7 @@
+ #include "NPCIOCP.h"
+ #include "DebugCheckTime.h"
+ #include "SkinnedMesh.h"
++#include "OpenRivalsNpcRates.h"
+ 
+ 
+ #define MONSTER_CREATION_HEIGHTGAP_WITH_MAPHEIGHT			100
+@@ -495,6 +496,9 @@ void CNPCMapChannel::CreateMonstersBYRegion(BYTE *pSendBuf, vector<D3DXVECTOR3>
+ 	D3DXVECTOR3			posVector3;
+ 
+ 	DWORD dwTimeGap				= i_dwCurrentTick - pRegionInfoEX->dwLastTimeMonsterCreate;
++	const int maxMonsters = OpenRivalsNpcRegionLimit(pMonsterCreateRegionInfo->sMaxMon,
++		m_nMaxMonsterCountInChannel, m_pNPCMapProject->m_nMaxMonsterCount,
++		pMonsterCreateRegionInfo->bMonType == MONSTER_CREATETYPE_BOSS);
+ 	if(FALSE == i_bMustCreate)
+ 	{
+ 		///////////////////////////////////////////////////////////////////////////////
+@@ -540,7 +544,7 @@ void CNPCMapChannel::CreateMonstersBYRegion(BYTE *pSendBuf, vector<D3DXVECTOR3>
+ 		else
+ 		{// 보스몬스터가 아님
+ 			
+-			if(dwTimeGap < ((DWORD)pMonsterCreateRegionInfo->sResTime)*TICK_CREATE_MONSTER_TERM)
++			if(dwTimeGap < OpenRivalsNpcRespawnDelay(((DWORD)pMonsterCreateRegionInfo->sResTime)*TICK_CREATE_MONSTER_TERM))
+ 			{// 리젠 타임이 경과 하지 않은 경우
+ 				return;
+ 			}
+@@ -548,7 +552,7 @@ void CNPCMapChannel::CreateMonstersBYRegion(BYTE *pSendBuf, vector<D3DXVECTOR3>
+ 			{// 맵의 최대 몬스터 카운트 보다 클때
+ 				return;
+ 			}
+-			else if(pRegionInfoEX->nCurrentCount >= (pMonsterCreateRegionInfo->sMaxMon+pMonsterCreateRegionInfo->sMaxMon/10)*m_nMaxMonsterCountInChannel/m_uiLimitMonsterCountsInChannel)
++			else if(pRegionInfoEX->nCurrentCount >= (maxMonsters+maxMonsters/10)*m_nMaxMonsterCountInChannel/m_uiLimitMonsterCountsInChannel)
+ 			{// 영역 몬스터 최대카운트 보다 클때
+ 				return;
+ 			}
+@@ -610,8 +614,8 @@ void CNPCMapChannel::CreateMonstersBYRegion(BYTE *pSendBuf, vector<D3DXVECTOR3>
+ 
+ 	int curMonsters = NPCGetMonsterCountInRegion(pMonsterCreateRegionInfo->sStartx, pMonsterCreateRegionInfo->sStartz,
+ 		pMonsterCreateRegionInfo->sEndx, pMonsterCreateRegionInfo->sEndz, pMonsterCreateRegionInfo->sMonType,
+-		pMonsterCreateRegionInfo->sMaxMon);
+-	creatMonsters = pMonsterCreateRegionInfo->sMaxMon - curMonsters;
++		maxMonsters);
++	creatMonsters = maxMonsters - curMonsters;
+ 	if(creatMonsters <= 0)
+ 	{// 생성 몬스터 수가 유효하지 않음
+ 
+@@ -759,7 +763,10 @@ void CNPCMapChannel::CreateMonstersBYObject(BYTE *pSendBuf, OBJECTINFOSERVER *pO
+ 			return;
+ 		}
+ 
+-		if(pObjInfo->m_EventInfo.m_EventwParam3*TICK_CREATE_MONSTER_TERM > i_dwCurrentTick - pObjInfo->m_EventInfo.m_dwLastTimeObjectMonsterCreated)
++		DWORD dwRespawnDelay = pObjInfo->m_EventInfo.m_EventwParam3*TICK_CREATE_MONSTER_TERM;
++		if (!pObjInfo->m_EventInfo.m_byBossMonster)
++			dwRespawnDelay = OpenRivalsNpcRespawnDelay(dwRespawnDelay);
++		if(dwRespawnDelay > i_dwCurrentTick - pObjInfo->m_EventInfo.m_dwLastTimeObjectMonsterCreated)
+ 		{// 리젠 타임이 지나지 않음
+ 			return;
+ 		}

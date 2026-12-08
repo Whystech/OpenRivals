@@ -8,28 +8,39 @@ paired multiplayer uses cryptography for its local TLS identity.
 
 ## Windows download
 
-The Windows preview release contains `OpenRivals.exe` and its bundled Python
-runtime/dependencies. Extract the **entire** `OpenRivals-0.1.0-windows-x64.zip`
-into a writable folder, then double-click `OpenRivals.exe`. Do not move the
-executable out of its folder. No separate Python installation is needed.
-The executable is unsigned; Windows may show an unknown-publisher warning.
-Use the accompanying SHA-256 checksum to verify the downloaded archive.
+The **private v0.2.0 full release** includes the exact deployed client assets,
+five matching native servers, maps, required protocol headers, freshly generated
+template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
+the dashboard with bundled Python. No separate Python, extractor, game-file
+placement, SQL download or manual SQL queries are required.
 
-This is the application distribution, **not a complete game distribution**.
-Original client/server assets, native source, database backups, SQL installer,
-personal saves and credentials are not published or bundled. A fresh PC still
-needs authorized game packages in `runtime\ACEonline46` and `runtime\Server46`,
-plus the matching native protocol headers under `source\Common` used by runtime
-configuration/login. Updated native server builds are required for native-backed
-features; this release does not install or compile those game builds.
+1. Download `OpenRivals-Setup-0.2.0.exe` and **every**
+   `OpenRivals-0.2.0-runtime.partNNN` asset from the private release into the
+   **same folder**. Do not unpack, rename or join the parts yourself.
+2. Run the Setup EXE. Choose a **new** writable installation folder (default:
+   `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
+   installs the complete matched bundle before opening the dashboard.
+3. Use **Server & panel > Install / set up**, approve Windows administrator
+   permission and let the dashboard prepare prerequisites and clean databases.
+   Windows may require a reboot; reopen the installed dashboard and retry setup.
+4. Create a pilot, start the local servers and launch the game from the dashboard.
 
-Once those packages are available, use **Server & panel > Install / set up**.
-Missing SQL Express requires the Microsoft-signed SQL Server 2022 Express
-offline installer, supplied as `installers\SQLEXPR_x64_ENU.exe` or selected
-explicitly in setup. Administrator approval is requested for privileged setup;
-normal play does not require running the application as administrator.
-Keep the `data` directory when updating. Never distribute an initialized
-installation's `data`, customized game configuration or database files.
+Allow about **5 GB** for downloaded parts plus **5 GB** for installed files, with
+additional space for SQL Express and future saves. The installer reads the parts
+directly; it does not require another full-size temporary joined archive.
+Executables are unsigned; Windows may show an unknown-publisher warning.
+Organization policies may block executables or their bundled Python DLL entirely. Setup does not
+bypass those policies; use a policy-permitted PC or organization-approved signing.
+`SHA256SUMS.txt` provides independent download checksums; Setup embeds its own
+trusted release manifest and verifies every part and extracted file.
+
+Personal saves, SQL credentials, peer keys, logs, crash dumps, client settings,
+debug symbols and original populated database backups are excluded. Setup
+refuses any existing destination instead of overwriting an installation or saves.
+This is a fresh-install release, **not an automatic updater**. Keep the existing
+`data` directory and SQL databases; do not delete them to bypass setup checks.
+Only one managed installation/dedicated SQL instance is supported per PC.
+The private bundle does not establish permission for public redistribution.
 
 Source users need Python 3.11+ and the dependencies declared in
 `pyproject.toml`. Build a Windows application with:
@@ -39,10 +50,42 @@ python -m pip install -e ".[build]"
 python scripts\build_release.py
 ```
 
-The builder creates the ZIP and `SHA256SUMS.txt` under `dist`. It excludes the
-game packages, native source and private state. Fresh-Windows setup and two-PC
-release acceptance remain unverified; this is a preview, not a fully plug-and-play
-game installer.
+The application-only ZIP is useful for development, but is **not** the complete
+game bundle. Maintainers with the exact prepared runtime build the full release:
+
+```powershell
+powershell.exe -NoProfile -File scripts\build_clean_seeds.ps1 -OutputDirectory build\clean-seeds
+python scripts\build_full_release.py --seeds build\clean-seeds --sql-installer build\sql-media\SQLEXPR_x64_ENU.exe --directx-installer build\sql-media\directx_Jun2010_redist.exe
+```
+
+The full builder uses strict runtime allowlists, blanks identity/event lists,
+regenerates credential-free configuration, and packages only freshly scripted
+schema/template backups whose recorded hashes match. The seed exporter never
+deletes or restores source databases. It creates modules before tables for
+deferred legacy binding and repairs one obsolete happy-hour insert by explicitly
+naming its original 13 columns; newer nullable columns retain their defaults.
+Live database definitions are not changed. Exact template row counts, empty
+non-template tables and backup checksums are verified before export.
+
+`native\snapshot.json`, `native\changes.patch` and `native\added` preserve the
+upstream revision, native modifications and deployed server hashes. To recreate
+the native tree, check out that upstream revision, apply the patch with
+`git apply`, and copy `native\added` over it. The snapshot also preserves the
+undeployed client Alt-handling candidate; the bundle uses the original client.
+Do not rebuild over a changed snapshot without preserving its prior version.
+
+Full assets and checksums are generated under `dist\full`. Source-mode extraction
+and checksum verification have been exercised with the complete release. The
+current laptop's unsigned-EXE policy blocks standalone executable acceptance;
+fresh-Windows setup and two-physical-PC acceptance also remain unverified.
+This remains a preview, not a claim that those acceptance checks passed.
+
+The client/NPC binaries import `d3dx9_43.dll`; modern Windows alone is insufficient.
+Dashboard setup verifies and installs Microsoft's packaged
+[DirectX June 2010 side-by-side runtime](https://www.microsoft.com/en-us/download/details.aspx?id=8109)
+only if its required x86/x64 helper libraries are absent. It does not replace
+Windows' modern DirectX version. Native import inspection found no additional
+Visual C++ runtime DLL dependencies for the bundled game/server executables.
 
 ## Definition of success
 
