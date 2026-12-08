@@ -243,11 +243,17 @@ paired-session worker share this history.
 Both PCs need the same prepared build and compatible database templates/timezone.
 In **Play**, the host starts its local world, selects its assigned private LAN
 IPv4 address and clicks **Host this world**. Windows permission, if needed, adds
-only the encrypted peer listener on TCP 15105, scoped to Private/LocalSubnet.
-Share the complete private invitation with the joining player.
+only the encrypted peer listener on TCP 15105, scoped to Private/LocalSubnet by
+default. For Internet friends, explicitly select **Allow Internet friends**:
+the peer rule accepts remote addresses on the selected local interface, still
+only on the Windows Private profile and TCP 15105. Approve Windows permission
+when changing scope. Forward router TCP 15105 to that PC and share the public
+IPv4 address. CGNAT/double NAT, ISP filters and routing can prevent reachability;
+the application does not reconfigure routers or disable Windows Firewall.
 
-The joining player exits their game, stops their local servers, pastes the
-invitation and clicks **Join with my local pilot**. This checkpoints the local
+The joining player exits their game, enters **Host IP address** (`IPv4` or
+`IPv4:port`) and clicks **Join**. The panel stops its managed local servers
+normally before connecting. The default peer port is 15105. This checkpoints the local
 pilot, uploads it and launches the original client through loopback game tunnels.
 The host imports into a fresh native guest account with remapped item IDs, never
 over an existing host pilot. Guest names receive a session suffix; the player's
@@ -274,9 +280,18 @@ retry after errors/offline pilots; checkpoint age over five minutes is marked
 overdue. Disk errors, host loss or prolonged capture/lock delays can extend that
 window. Only acknowledged local progress is protected from a sudden failure.
 
-Pairing pins the host certificate before sending saves or credentials. Only the
+IP joining discovers the active host over TLS, validates its OpenRivals response
+and remembers the first certificate in `data\private\multiplayer\known-hosts.json`.
+This is trust on first use: use an IP you trust for that initial connection.
+Later certificate changes are rejected before sending saves or credentials;
+verify a deliberately reinstalled/replaced host before removing its saved entry
+with the panel stopped. Invalid trust files are not silently reset. Discovery
+allows anyone who can reach the active peer listener to request joining, so
+enable Internet hosting only while playing with trusted friends. Legacy
+invitation-based API clients continue to work, but no JSON is pasted in the UI.
+Only the
 three native player ports are tunneled; SQL, dashboard and native server/admin
-ports remain isolated. Invitations are private bearer credentials. This is a
+ports remain isolated. Session tokens remain internal to the peer protocol. This is a
 trusted co-op prototype, not an anti-cheat or public hosting service.
 
 Current limits: eight active guest sessions; host guest accounts/history are

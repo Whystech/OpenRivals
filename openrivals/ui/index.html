@@ -77,15 +77,17 @@
         <div class="multiplayer-columns">
           <div>
             <label for="host-address">Host on this LAN address</label><select id="host-address"></select>
-            <label class="inline-check"><input id="approve-peer" type="checkbox"> Approve Windows permission for the encrypted private-LAN peer port.</label>
+            <label class="inline-check"><input id="internet-host" type="checkbox"> Allow Internet friends (forward TCP 15105 to this PC).</label>
+            <label class="inline-check"><input id="approve-peer" type="checkbox"> Approve Windows permission for the encrypted multiplayer peer port.</label>
             <button id="host-world" class="secondary" disabled>Host this world</button>
             <button id="stop-hosting" class="quiet" disabled>Stop hosting</button>
-            <details><summary>Invitation for your friends (keep private)</summary><textarea id="host-invitation" rows="5" readonly aria-label="Host invitation"></textarea></details>
+            <label for="host-join-address">Friends join using this LAN IP</label><input id="host-join-address" readonly placeholder="Start hosting to share your IP">
+            <p class="hint">Internet friends use your public IPv4 address instead. Forward only TCP 15105 to the selected host PC. Router/ISP CGNAT can prevent incoming connections.</p>
           </div>
           <div>
-            <label for="join-invitation">Invitation from your host</label><textarea id="join-invitation" rows="5" maxlength="2048" placeholder="Paste the private host invitation"></textarea>
-            <button id="join-world" class="primary" disabled>Join with my local pilot</button>
-            <p class="hint">Joining checkpoints your local pilot first, then uploads it to a fresh host-side session. Newer solo progress wins. SQL and the dashboard stay private; game traffic uses the encrypted peer channel.</p>
+            <label for="join-address">Host IP address</label><input id="join-address" type="text" maxlength="64" placeholder="192.168.1.10 or public IPv4[:port]" autocomplete="off" spellcheck="false">
+            <button id="join-world" class="primary" disabled>Join</button>
+            <p class="hint">Exit your game first. Join stops your local world automatically, checkpoints your pilot, and connects to the host. Saves return automatically; SQL and the dashboard stay private.</p>
           </div>
         </div>
         <div class="quick-links">

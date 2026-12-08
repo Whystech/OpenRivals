@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import json
 import logging
 from pathlib import Path
@@ -18,6 +19,24 @@ from .storage import ValidationError
 
 LOG = logging.getLogger("openrivals")
 MAX_MESSAGE = MAX_CHECKPOINT_BYTES + 65536
+
+
+def peer_endpoint(value):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 64:
+        raise ValidationError("Enter the host IPv4 address, optionally followed by :port.")
+    address, separator, port = value.strip().partition(":")
+    try:
+        parsed = ipaddress.IPv4Address(address)
+        if parsed.is_unspecified or parsed.is_multicast or str(parsed) == "255.255.255.255":
+            raise ValueError("Not a host address.")
+        if separator and (not port.isascii() or not port.isdecimal() or len(port) > 5):
+            raise ValueError("Invalid port.")
+        number = int(port) if separator else 15105
+        if not 1 <= number <= 65535:
+            raise ValueError("Invalid port.")
+    except ValueError as error:
+        raise ValidationError("Enter a valid host IPv4 address and TCP port (1-65535).") from error
+    return str(parsed), number
 
 
 def read_exact(connection, size):
@@ -86,23 +105,47 @@ class PeerClient:
             raise ValidationError("Invalid host invitation.")
         self.address, self.port, self.fingerprint, self.token = address, port, fingerprint, token
 
-    def connect(self):
+    @staticmethod
+    def _connect(address, port, fingerprint):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE  # The invitation pins the exact DER certificate instead.
-        raw = socket.create_connection((self.address, self.port), timeout=15)
+        context.verify_mode = ssl.CERT_NONE  # Discovery remembers the first certificate; later connections pin it.
+        raw = socket.create_connection((address, port), timeout=15)
         connection = None
         try:
             connection = context.wrap_socket(raw, server_hostname=None)
             actual = hashlib.sha256(connection.getpeercert(binary_form=True)).hexdigest()
-            if not secrets.compare_digest(actual, self.fingerprint):
+            if fingerprint is not None and not secrets.compare_digest(actual, fingerprint):
                 raise ValidationError("Host certificate changed. No save or login credentials were sent.")
             connection.settimeout(90)
-            return connection
+            return connection, actual
         except BaseException:
             (connection if connection is not None else raw).close()
             raise
+
+    def connect(self):
+        connection, _ = self._connect(self.address, self.port, self.fingerprint)
+        return connection
+
+    @classmethod
+    def discover(cls, address, port=15105, *, fingerprint=None):
+        if fingerprint is not None and (not isinstance(fingerprint, str) or len(fingerprint) != 64
+                                        or any(c not in "0123456789abcdef" for c in fingerprint)):
+            raise ValidationError("Saved host identity is invalid; existing trust was not replaced.")
+        connection, actual = cls._connect(address, port, fingerprint)
+        with connection:
+            send(connection, {"op": "discover", "token": "", "data": {}})
+            reply = receive(connection)
+        if set(reply) != {"ok", "data"} or reply["ok"] is not True:
+            raise ValidationError(reply.get("error", "The host does not support IP joining. Update its dashboard."))
+        data = reply["data"]
+        if (not isinstance(data, dict) or set(data) != {"application", "protocol", "token"}
+                or data["application"] != "OpenRivals" or type(data["protocol"]) is not int or data["protocol"] != 1
+                or not isinstance(data["token"], str) or len(data["token"]) != 64
+                or any(c not in "0123456789abcdef" for c in data["token"])):
+            raise ValidationError("This address did not return a valid OpenRivals host.")
+        return {"address": address, "port": port, "fingerprint": actual, "token": data["token"]}
 
     def request(self, operation, data=None):
         if data is not None and not isinstance(data, dict):

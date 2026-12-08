@@ -9,9 +9,10 @@ from unittest.mock import Mock, patch
 
 from openrivals.multiplayer import AwayPilot, HostedPilots
 from openrivals.client import encode_packet
-from openrivals.cooperative_runtime import CooperativeRuntime
+from openrivals.cooperative_runtime import CooperativeRuntime, prepare_peer_firewall
 from openrivals.native_save import NativeSaveError
-from openrivals.peer_transport import PeerClient, PeerServer, Tunnel
+from openrivals.prepare_runtime import RuntimeSetupError
+from openrivals.peer_transport import PeerClient, PeerServer, Tunnel, peer_endpoint
 from openrivals.portable_saves import PortableSaves
 from openrivals.save_checkpoints import CheckpointStore
 from openrivals.storage import Store, ValidationError, atomic_json_write, extended_path
@@ -39,19 +40,16 @@ class MultiplayerTests(unittest.TestCase):
         self.host_saves.live_payload.side_effect = lambda profile: copy.deepcopy(self.payload)
         self.host = HostedPilots(self.root / "host", self.host_saves, {"build": 1})
         self.invite = "f" * 64
+        self.operations = []
+        host_runtime = CooperativeRuntime.__new__(CooperativeRuntime)
+        host_runtime.invitation = {"token": self.invite}
+        host_runtime.servers = Mock()
+        host_runtime.servers.snapshot.return_value = {"state": "running"}
 
         def dispatch(operation, token, data):
-            if operation == "join":
-                if token != self.invite:
-                    raise ValidationError("Invalid invitation")
-                return self.host.join(data)
-            if operation == "ack":
-                return self.host.acknowledge(token, data["checkpoint"])
-            if operation == "checkpoint":
-                return self.host.checkpoint(token, data["expected"])
-            if operation == "leave":
-                return self.host.close(token)
-            raise ValidationError("Unknown operation")
+            self.operations.append(operation)
+            host_runtime.hosted = self.host
+            return host_runtime.dispatch(operation, token, data)
 
         self.server = PeerServer(("127.0.0.1", 0), self.root / "tls", dispatch)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -73,6 +71,65 @@ class MultiplayerTests(unittest.TestCase):
     def join(self):
         self.away.join(self.profile["id"], self.invitation)
         return self.away.read()
+
+    def ip_runtime(self):
+        runtime = CooperativeRuntime(self.root / "player" / "multiplayer", self.saves, Mock(), Mock(), Mock())
+        runtime.away = self.away
+        runtime.compatibility = Mock()
+        runtime._start_tunnels = Mock()
+        return runtime
+
+    def test_ip_only_discovery_join_remembers_certificate_and_preserves_save_return(self):
+        runtime = self.ip_runtime()
+        endpoint = f"127.0.0.1:{self.server.server_address[1]}"
+        runtime.join_address(self.profile["id"], endpoint)
+        self.assertEqual(self.operations[:2], ["discover", "join"])
+        pins = json.loads((runtime.directory / "known-hosts.json").read_text())
+        self.assertEqual(pins[endpoint], self.server.fingerprint)
+        runtime._start_tunnels.assert_called_once()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 314
+        self.away.sync()
+        runtime.leave()
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 314)
+        self.assertFalse(self.away.status()["active"])
+        runtime.join_address(self.profile["id"], endpoint)
+        self.assertEqual(len([r for r in self.host.records.values() if r["stage"] == "playing"]), 1)
+
+    def test_ip_join_rejects_changed_or_invalid_trust_before_sending_pilot_data(self):
+        runtime = self.ip_runtime()
+        endpoint = f"127.0.0.1:{self.server.server_address[1]}"
+        path = runtime.directory / "known-hosts.json"
+        atomic_json_write(path, {endpoint: "0" * 64})
+        with self.assertRaisesRegex(ValidationError, "certificate changed"):
+            runtime.join_address(self.profile["id"], endpoint)
+        self.assertEqual(self.operations, [])
+        self.assertEqual(self.host.records, {})
+        self.assertIsNone(self.saves.history.head(self.profile["id"]))
+        runtime._start_tunnels.assert_not_called()
+        atomic_json_write(path, {endpoint: None})
+        with self.assertRaisesRegex(ValidationError, "identity is invalid"):
+            runtime.join_address(self.profile["id"], endpoint)
+        self.assertEqual(json.loads(path.read_text()), {endpoint: None})
+
+    def test_ip_join_requires_offline_before_discovering_the_host(self):
+        runtime = self.ip_runtime()
+        runtime.require_offline.side_effect = ValidationError("Stop servers first.")
+        with self.assertRaisesRegex(ValidationError, "Stop servers"), patch.object(PeerClient, "discover") as discover:
+            runtime.join_address(self.profile["id"], "127.0.0.1")
+        discover.assert_not_called()
+
+    def test_invalid_discovery_never_creates_trust_or_uploads_a_pilot(self):
+        runtime = self.ip_runtime()
+        endpoint = f"127.0.0.1:{self.server.server_address[1]}"
+        self.server.dispatch = lambda operation, token, data: {"application": "Other", "protocol": 1, "token": self.invite}
+        with self.assertRaisesRegex(ValidationError, "valid OpenRivals host"):
+            runtime.join_address(self.profile["id"], endpoint)
+        self.assertFalse((runtime.directory / "known-hosts.json").exists())
+        self.assertEqual(self.host.records, {})
+        with patch.object(PeerClient, "discover", side_effect=OSError("Timed out")):
+            with self.assertRaisesRegex(RuntimeSetupError, "forward public TCP"):
+                runtime.join_address(self.profile["id"], endpoint)
+        self.assertIsNone(self.saves.history.head(self.profile["id"]))
 
     def test_real_tls_join_periodic_receipt_leave_and_newer_solo_return(self):
         record = self.join()
@@ -230,6 +287,22 @@ class MultiplayerTests(unittest.TestCase):
 
 
 class PlayerTransportTests(unittest.TestCase):
+    def test_peer_addresses_validate_before_network_access(self):
+        self.assertEqual(peer_endpoint(" 203.0.113.10 "), ("203.0.113.10", 15105))
+        self.assertEqual(peer_endpoint("192.168.1.10:16000"), ("192.168.1.10", 16000))
+        for value in ("", None, "http://192.168.1.10", "0.0.0.0", "224.1.1.1",
+                      "255.255.255.255", "192.168.1.10:0", "192.168.1.10:65536",
+                      "192.168.1.10:", "192.168.1.10:abc"):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                peer_endpoint(value)
+
+    def test_internet_firewall_scope_requires_explicit_host_option(self):
+        with patch("openrivals.cooperative_runtime.subprocess.run", return_value=Mock(returncode=0)) as run:
+            prepare_peer_firewall("192.168.1.10", False)
+            self.assertNotIn("-Internet", run.call_args.args[0])
+            prepare_peer_firewall("192.168.1.10", False, True)
+            self.assertIn("-Internet", run.call_args.args[0])
+
     def test_native_logout_is_checkpointed_before_forwarding_and_monitor_role_is_refused(self):
         key = bytes(range(128))
         order = []

@@ -101,7 +101,7 @@ class PanelServer(ThreadingHTTPServer):
             "display_resolutions": list(DISPLAY_RESOLUTIONS),
             "display_modes": list(DISPLAY_MODES),
             "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking",
-                             "installation", "portable-saves", "multiplayer-sessions", "inventory-editor"],
+                             "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer", "inventory-editor"],
             "npc_limits": dict(NPC_LIMITS),
             "runtime": runtime,
             "game": game,
@@ -242,13 +242,16 @@ class PanelServer(ThreadingHTTPServer):
             raise ValidationError("Request body must be an object.")
         if action.startswith("multiplayer."):
             self.portable_saves.require_idle()
-            if action == "multiplayer.host" and set(data) == {"address", "approve_uac"}:
-                self.coop.host(data["address"], data["approve_uac"])
+            if action == "multiplayer.host" and set(data) in ({"address", "approve_uac"}, {"address", "approve_uac", "internet"}):
+                self.coop.host(data["address"], data["approve_uac"], data.get("internet", False))
             elif action == "multiplayer.stop_host" and not data:
                 self.coop.stop_host()
-            elif action == "multiplayer.join" and set(data) == {"invitation"}:
+            elif action == "multiplayer.join" and set(data) in ({"address"}, {"invitation"}):
                 state = self.store.snapshot()
-                self.coop.join(state["selected_pilot"], data["invitation"])
+                if "address" in data:
+                    self.coop.join_address(state["selected_pilot"], data["address"])
+                else:
+                    self.coop.join(state["selected_pilot"], data["invitation"])
                 self.client.launch(state["selected_pilot"], display=state["display"])
             elif action == "multiplayer.resume" and not data:
                 self.coop.resume()

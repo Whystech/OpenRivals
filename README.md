@@ -48,9 +48,10 @@ its servers or closing the dashboard.
 Both PCs need the **same build** and completed first-run setup.
 
 - **Host:** start your local world, then use **Host this world** in **Play**.
-  Choose your private LAN address and share the invitation privately.
-- **Join:** exit your game, stop your local servers, paste the invitation and
-  choose **Join with my local pilot**.
+  Choose your LAN address. Internet friends: enable **Allow Internet friends**
+  and forward **TCP 15105** on your router to this PC; share your public IPv4.
+- **Join:** exit your game, enter the **Host IP address**, and click **Join**.
+  Your local servers stop automatically. Optional custom port: `IP:port`.
 
 Your local pilot is uploaded when joining. Progress is checkpointed back to
 your PC about every four minutes while synchronization is healthy, with a final
@@ -58,7 +59,8 @@ sync on normal exit. If a connection fails, only progress already received
 locally is protected; the dashboard shows recovery actions.
 
 This is trusted private co-op, **not public-server or anti-cheat software**.
-Two-physical-PC acceptance is still outstanding.
+Do not forward SQL, dashboard or native game ports. CGNAT may prevent hosting.
+Real two-PC/Internet acceptance is still outstanding.
 
 ## Saves and updates
 

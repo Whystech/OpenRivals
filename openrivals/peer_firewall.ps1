@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Program,
     [Parameter(Mandatory=$true)][string]$Address,
+    [switch]$Internet,
     [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,7 @@ try {
         throw 'All Windows Firewall profiles must remain enabled.'
     }
     $name = 'OpenRivals-Paired-Peer-15105'
+    $remoteScope = if ($Internet) { 'Any' } else { 'LocalSubnet' }
     $existing = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
     if ($existing -and ($existing | Get-NetFirewallApplicationFilter).Program -ne $programPath) {
         throw 'The peer firewall rule belongs to a different application.'
@@ -28,17 +30,17 @@ try {
             throw 'Windows administrator approval is required.'
         }
         if ($existing) { $existing | Remove-NetFirewallRule }
-        New-NetFirewallRule -Name $name -DisplayName 'OpenRivals paired co-op (private LAN)' `
+        New-NetFirewallRule -Name $name -DisplayName 'OpenRivals multiplayer peer' `
             -Group 'OpenRivals paired multiplayer' -Direction Inbound -Action Allow `
             -Enabled True -Profile Private -Program $programPath -Protocol TCP -LocalPort 15105 `
-            -LocalAddress $Address -RemoteAddress LocalSubnet | Out-Null
+            -LocalAddress $Address -RemoteAddress $remoteScope | Out-Null
     }
     $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
     $ports = $rule | Get-NetFirewallPortFilter
     $addresses = $rule | Get-NetFirewallAddressFilter
     if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Allow' -or $rule.Profile -ne 'Private' -or
         $rule.Direction -ne 'Inbound' -or $ports.LocalPort -ne '15105' -or $ports.Protocol -ne 'TCP' -or
-        $addresses.LocalAddress -ne $Address -or $addresses.RemoteAddress -ne 'LocalSubnet' -or
+        $addresses.LocalAddress -ne $Address -or $addresses.RemoteAddress -ne $remoteScope -or
         ($rule | Get-NetFirewallApplicationFilter).Program -ne $programPath) {
         throw 'The scoped peer firewall rule is missing or changed.'
     }

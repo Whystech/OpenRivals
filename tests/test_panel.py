@@ -248,6 +248,24 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(content)["pilots"][0]["name"], "Pilot")
 
+    def test_ip_join_and_explicit_internet_host_actions_reach_multiplayer_runtime(self):
+        identifier = self.connect_fake_database()
+        with patch.object(self.server.coop, "join_address") as join, \
+                patch.object(self.server.client, "launch") as launch:
+            status, _ = self.request("POST", "/api/action", json.dumps({
+                "action": "multiplayer.join", "data": {"address": "203.0.113.10"},
+            }))
+            self.assertEqual(status, 200)
+            join.assert_called_once_with(identifier, "203.0.113.10")
+            launch.assert_called_once()
+        with patch.object(self.server.coop, "host") as host:
+            status, _ = self.request("POST", "/api/action", json.dumps({
+                "action": "multiplayer.host",
+                "data": {"address": "192.168.1.10", "approve_uac": True, "internet": True},
+            }))
+            self.assertEqual(status, 200)
+            host.assert_called_once_with("192.168.1.10", True, True)
+
     def test_live_and_map_routes_require_session_token(self):
         for path in ("/api/live", "/api/map?character_id=42", "/api/map-catalogue"):
             with self.subTest(path=path):

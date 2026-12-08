@@ -566,7 +566,7 @@ $("#stop-servers").onclick = () => perform(() => action("server.stop", {}));
 $("#launch-client").onclick = () => perform(() => action("client.launch", {}));
 
 function renderMultiplayer() {
-  const available = state.api_features?.includes("multiplayer-sessions");
+  const available = state.api_features?.includes("ip-multiplayer");
   const multiplayer = state.multiplayer;
   const away = multiplayer?.away;
   const clientActive = ["starting", "running"].includes(state.client.state)
@@ -578,14 +578,16 @@ function renderMultiplayer() {
     ? "Restart the dashboard backend to load paired multiplayer support."
     : away?.active
       ? `${away.stage.toUpperCase()} / last durable local checkpoint ${Math.floor(age)}s ago. ${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
-      : away?.notice || (multiplayer.hosting ? `${multiplayer.guests} paired session(s). Share the private invitation below.` : "Solo. Your local pilot is the source of truth when joining.");
+      : away?.notice || (multiplayer.hosting ? `${multiplayer.guests} paired session(s). Friends join using your ${multiplayer.internet ? "public IPv4 address (TCP 15105 forwarded)" : "LAN IP address"}.` : "Solo. Enter your host's IP and join with your local pilot.");
   const selectedAddress = $("#host-address").value;
   renderSelect("#host-address", (state.network?.addresses || []).map(address => ({id: address, name: address})), selectedAddress || state.network?.addresses?.[0]);
-  $("#host-invitation").value = multiplayer?.invitation ? JSON.stringify(multiplayer.invitation) : "";
+  $("#host-join-address").value = multiplayer?.invitation?.address || "";
+  $("#internet-host").disabled = Boolean(multiplayer?.hosting);
+  if (multiplayer?.hosting) $("#internet-host").checked = multiplayer.internet === true;
   const locked = !available || state.installation?.status === "in_progress" || state.portable_saves?.recovery_required;
   $("#host-world").disabled = locked || away?.active || multiplayer?.hosting || state.servers.state !== "running" || !multiplayer?.native_checkpoint_supported;
   $("#stop-hosting").disabled = locked || !multiplayer?.hosting;
-  $("#join-world").disabled = locked || away?.active || multiplayer?.hosting || clientActive || state.servers.state !== "stopped" || !state.selected_pilot || !state.game.ready;
+  $("#join-world").disabled = locked || away?.active || multiplayer?.hosting || clientActive || !["stopped", "running"].includes(state.servers.state) || !state.selected_pilot || !state.game.ready;
   $("#sync-away").disabled = locked || !away?.active || away.stage !== "playing";
   $("#resume-away").disabled = locked || !away?.recovery_required || clientActive;
   $("#leave-away").disabled = locked || !away?.active || clientActive;
@@ -594,11 +596,25 @@ function renderMultiplayer() {
 
 $("#host-world").onclick = () => perform(() => action("multiplayer.host", {
   address: $("#host-address").value, approve_uac: $("#approve-peer").checked,
+  internet: $("#internet-host").checked,
 }));
 $("#stop-hosting").onclick = () => perform(() => action("multiplayer.stop_host", {}));
-$("#join-world").onclick = () => perform(() => action("multiplayer.join", {
-  invitation: JSON.parse($("#join-invitation").value),
-}));
+$("#join-world").onclick = () => perform(async () => {
+  const address = $("#join-address").value.trim();
+  if (!address) throw new Error("Enter the host IP address.");
+  if (state.servers.state !== "stopped") {
+    await action("server.stop", {});
+    const deadline = Date.now() + 120000;
+    while (state.servers.state !== "stopped") {
+      if (state.servers.state === "failed") throw new Error(state.servers.error || "Local servers could not stop.");
+      if (Date.now() >= deadline) throw new Error("Local servers did not stop in time. Check Server & panel before joining.");
+      await new Promise(resolve => setTimeout(resolve, 500));
+      state = {...state, ...await request("/api/live")};
+      render(true);
+    }
+  }
+  await action("multiplayer.join", {address});
+});
 $("#sync-away").onclick = () => perform(() => action("multiplayer.sync", {}));
 $("#resume-away").onclick = () => perform(() => action("multiplayer.resume", {}));
 $("#leave-away").onclick = () => perform(() => action("multiplayer.leave", {}));
