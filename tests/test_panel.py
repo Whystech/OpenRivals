@@ -512,6 +512,41 @@ class HttpTests(unittest.TestCase):
         self.assertIsNone(items[1]["icon"])
         self.assertEqual(items[1]["icon_error"], "Missing picture")
 
+    def test_inventory_editor_checks_offline_state_and_captures_before_and_after(self):
+        identifier = self.connect_fake_database()
+        self.database.characters.return_value = [{"id": 42, "profile_id": identifier}]
+        body = json.dumps({"action": "inventory.edit", "data": {
+            "profile_id": identifier, "operation": "add", "item_id": 7029020, "quantity": 1,
+        }})
+        with patch.object(self.server, "require_offline") as offline, \
+                patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.portable_saves, "capture") as capture:
+            status, _ = self.request("POST", "/api/action", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(capture.call_count, 2)
+            self.assertEqual(self.database.query.call_args.args[0], "atum2_db_1")
+            offline.side_effect = ValidationError("Stop servers first.")
+            self.database.query.reset_mock()
+            self.assertEqual(self.request("POST", "/api/action", body)[0], 400)
+            self.database.query.assert_not_called()
+            offline.side_effect = None
+            capture.side_effect = [None, OSError("Disk full")]
+            status, content = self.request("POST", "/api/action", body)
+            self.assertEqual(status, 503)
+            self.assertIn("Inventory was updated", json.loads(content)["error"])
+
+    def test_catalogue_search_requires_authentication_and_local_world(self):
+        self.connect_fake_database()
+        self.database.query.return_value = [[{"item_id": 7029020, "name": "Capsule", "icon_source": 42}]]
+        with patch("openrivals.panel.item_icon", return_value="data:image/png;base64,test"):
+            status, content = self.request("GET", "/api/item-catalogue?q=7029020&kind=35&max_level=12")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(content)["items"][0]["item_id"], 7029020)
+        self.assertEqual(json.loads(content)["items"][0]["icon"], "data:image/png;base64,test")
+        self.assertEqual(self.request("GET", "/api/item-catalogue?q=capsule", authenticated=False)[0], 403)
+        self.assertEqual(self.request("GET", "/api/item-catalogue?kind=35&kind=1")[0], 400)
+        self.assertEqual(self.request("GET", "/api/item-catalogue?max_level=bad")[0], 400)
+
     def test_unavailable_database_is_explicit_without_breaking_the_panel(self):
         self.connect_fake_database()
         self.database.status.side_effect = DatabaseError("Start SQL Server (OPENRIVALS).")

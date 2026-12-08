@@ -92,6 +92,109 @@ only if its required x86/x64 helper libraries are absent. It does not replace
 Windows' modern DirectX version. Native import inspection found no additional
 Visual C++ runtime DLL dependencies for the bundled game/server executables.
 
+## Expanded hologram capsule (source builds after v0.2.0)
+
+Database initialization extends the existing `[Hologram Card] Capsule` reward
+pool (206) to every monster definition in the world catalogue. Existing cards,
+capsule rewards, weights and monster-drop rates are preserved. Missing targets
+receive one canonical reward rather than every duplicate card variant.
+New cards retain the standard 30-minute B/M/I card rules and bonuses; they are
+capsule-only, with no cash/SPI shop price. Unnamed NPCs receive numbered names.
+
+Generated item IDs are `10000000 + monster ID`, stable across installations and
+portable saves. Conflicts abort the transaction instead of replacing items.
+Known base models reuse an existing card's scale; other models use an initial
+size-based scale. Bosses, turrets, unnamed and other unusual models have **not**
+been visually verified and may need individual scale/animation adjustments.
+These cards are temporary disguises, not permanent kill-to-unlock appearances.
+
+Restart the dashboard and local servers after updating source. Before each
+client launch, the panel adds generated card metadata to the EP4.6 `omi.tex`
+cache, backing up its previous bytes under `data/private/backups` and replacing
+it atomically. Server preflight updates the matching `map/Res-Tex/omi.tex`
+checksum reference before FieldServer starts; resource checking is not disabled.
+Other cache sections and existing non-generated items are kept. Paired players
+need the updated dashboard and matching EP4.6 base assets too. No client EXE
+rebuild is needed.
+The published v0.2.0 installer is unchanged; this is not an automatic updater.
+
+Run the focused checks with:
+
+```powershell
+python -m unittest tests.test_transformation_cards tests.test_client tests.test_database
+```
+
+Set `OPENRIVALS_TEST_SQL=1` to include catalogue migration integration tests on
+the dedicated local database. Their catalogue edits are transactionally rolled
+back and do not create or modify pilots or inventory.
+
+## Repeatable release launcher
+
+From any Windows checkout, install Python 3.11+ (64-bit) and run
+`python -m pip install -e ".[build]"` once. Run `python BuildRelease.py` from the
+project folder. A small input window asks for a folder/version such as
+`Version0.3.0`; Cancel exits without building. Progress/errors appear in the
+console. Nothing is uploaded or pushed, and no GitHub credentials are required.
+
+The launcher tests the current working tree, rebuilds the Python application,
+exports new schema/template-only SQL seeds, and reuses the full installer builder.
+Assets appear together under `Releases\Version0.3.0`: setup EXE, runtime parts,
+manifest, native-source ZIP and SHA256 checksums. Existing version folders are
+never overwritten, and failures do not expose partial release folders. Each run
+uses isolated staging; tracked `native/` snapshots, existing `dist/` output,
+project version metadata and personal saves are not replaced. The entered version
+labels asset names and the bundle manifest. Generated releases are Git-ignored.
+
+Full builds need the prepared `source/` checkout and `runtime/`, Git, SQLPS/SMO
+and the dedicated SQL instance used by the clean-seed exporter, plus Microsoft's
+verified offline SQL Express and DirectX media in `build\sql-media`. These large,
+private inputs are **not included by cloning GitHub**. A contributor must first
+prepare their own permitted, matching runtime using the setup instructions above.
+Native C++ changes must be compiled and deployed into `runtime/` before packaging;
+the launcher rebuilds Python, not legacy C++. Runtime allowlists still apply.
+The existing device policy/fresh-Windows acceptance limitations remain unchanged.
+
+Headless or future builds can use:
+
+```powershell
+python BuildRelease.py --version 0.3.0
+python BuildRelease.py --version 0.3.1 --application-only
+python BuildRelease.py --version 0.3.2 --sql-installer C:\Media\SQLEXPR_x64_ENU.exe --directx-installer C:\Media\directx_Jun2010_redist.exe
+```
+
+`--application-only` produces just the dashboard ZIP and checksums, without SQL,
+native runtime or an all-in-one installer. It is not a full playable release.
+No dependencies are installed or device policies bypassed by the launcher.
+
+## Offline inventory editor (source builds after v0.2.0)
+
+Open **Pilots & saves > Equipment & inventory** to search normal player equipment,
+materials, cards (including generated NPC cards) and random capsules by name or
+item number. Filter by item type and maximum required level (with or without a
+name); filters are applied by SQL before the 50-result limit. Hover or keyboard-
+focus a catalogue match for a 48px native icon and item details; missing textures
+are reported explicitly. Native description color pairs (including `\r` for red warnings) are rendered
+as readable text spans, and `\n` produces a line break. Equipped tiles/tooltips
+show quantity only for stackable items or equipment with native charges/ammunition.
+Exit the client, stop hosting and stop local servers before adding
+items, changing stack quantities or removing cargo. Search remains read-only
+while servers run. Refresh the browser after restarting the updated dashboard.
+
+Edits apply only to the explicitly selected, linked local pilot. A portable
+checkpoint is written before and after each edit. Equipped/active items,
+warehouse/escrow, skills, pets and SPI are not edited; use the game or pilot wallet.
+Deleting cargo removes its portable item-child records too. Stale quantities and
+foreign item UIDs are rejected. Item UIDs travel as strings to preserve bigint
+precision. New equipment uses native charge counts and full template endurance;
+nonstackable equipment is added one piece at a time, without random modifiers or
+enchantments. The editor conservatively limits new stacks to the native base
+inventory size (61 records including SPI), without spending expansion capacity.
+
+`python -m unittest tests.test_inventory tests.test_panel` runs focused checks.
+Stop native servers before running with `OPENRIVALS_TEST_SQL=1`; inventory SQL tests provision a temporary pilot
+inside a transaction, exercise mutations and rejection paths, then roll back.
+The published v0.2.0 installer is unchanged.
+
 ## Definition of success
 
 OpenRivals must let a player launch the original Air Rivals client, connect to

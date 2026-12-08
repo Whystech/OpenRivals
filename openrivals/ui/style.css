@@ -156,6 +156,11 @@ input[type="checkbox"] { width: 18px; min-height: 18px; height: 18px; accent-col
 .pilot-inventory h2 { overflow-wrap: anywhere; }
 .inventory-tools { display: flex; justify-content: space-between; gap: 14px; align-items: center; flex-wrap: wrap; }
 .inventory-tools h2 { margin: 0; }
+.catalogue-results { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; margin: 12px 0; }
+.catalogue-results button { text-align: left; }
+.catalogue-preview-icon { width: 48px; height: 48px; object-fit: contain; float: right; margin: 0 0 8px 12px; }
+.catalogue-results button[aria-pressed="true"] { border-color: var(--accent); }
+#inventory-add-fields, #inventory-edit-fields { border: 0; padding: 0; margin: 12px 0; }
 .inventory-tools button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: #19302f; }
 .item-grid, .equipment-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
 .equipment-slot h3 { margin: 0 0 8px; }
@@ -173,6 +178,18 @@ input[type="checkbox"] { width: 18px; min-height: 18px; height: 18px; accent-col
 .item-list-name { border: 0; background: none; color: var(--accent); text-align: left; padding: 0; font-size: 12px; }
 .item-tooltip { position: fixed; width: min(330px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; z-index: 5; padding: 20px; border: 1px solid #4b8a80; border-radius: 7px; background: #0e1b2b; box-shadow: 0 10px 35px #000b; font-size: 12px; pointer-events: none; }
 .item-tooltip p { white-space: pre-line; }
+.native-color-r { color: #ff8b8b; }
+.native-color-g { color: #7be09e; }
+.native-color-b { color: #a6b9ff; }
+.native-color-y { color: #ffe780; }
+.native-color-c { color: #69e7ff; }
+.native-color-m { color: #f0a1ff; }
+.native-color-w { color: #fff; }
+.native-color-e { color: #f5b930; }
+.native-color-q { color: #d0d0d0; }
+.native-color-a { color: #b2beff; }
+.native-color-p { color: #ebc5ee; }
+.native-color-t { color: #82d198; }
 .item-stats { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; }
 .item-stats dt { color: var(--muted); }
 .item-stats dd { margin: 0; text-align: right; }

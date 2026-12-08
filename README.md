@@ -62,6 +62,16 @@ Two-physical-PC acceptance is still outstanding.
 
 ## Saves and updates
 
+Source builds after v0.2.0 include an **offline inventory editor** under
+**Equipment & inventory**: search/add items, change stack quantities or remove
+cargo. Exit the game and stop servers first; edits create portable checkpoints.
+Catalogue searches support item-type/required-level filters and small hover previews.
+
+Maintainers: run `python BuildRelease.py` for a version-name window. It tests and
+builds the current checkout into `Releases\VersionX.X`, ready for manual GitHub
+upload. Full builds require the matching runtime and build prerequisites; see
+the [developer guide](docs/DEVELOPMENT.md#repeatable-release-launcher).
+
 - **Keep your installed `data` folder and local SQL databases.** Do not delete
   them to get past a setup error.
 - This installer is for **new installations**, not automatic updates. It refuses

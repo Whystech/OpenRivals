@@ -15,6 +15,7 @@ import zipfile
 
 from openrivals.bundle_installer import validate_manifest
 from openrivals.prepare_runtime import configure, configure_field, credential_key
+from openrivals.release_build import release_version
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,7 +59,7 @@ def copy_checked(source, destination):
     shutil.copyfile(source, destination)
 
 
-def native_snapshot():
+def native_snapshot(destination=None):
     source = ROOT / "source"
     base = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     patch = subprocess.check_output(["git", "-C", str(source), "diff", "--binary", "HEAD", "--",
@@ -81,7 +82,7 @@ def native_snapshot():
         "restore": "Check out base_commit, apply changes.patch using git apply, then copy added/ over the source tree.",
     }
     generated["snapshot.json"] = (json.dumps(metadata, indent=2) + "\n").encode("utf-8")
-    destination = ROOT / "native"
+    destination = destination or ROOT / "native"
     for name, data in generated.items():
         target = destination.joinpath(*name.split("/"))
         if target.exists() and target.read_bytes() != data:
@@ -188,16 +189,20 @@ def main():
     parser.add_argument("--seeds", required=True, type=Path)
     parser.add_argument("--sql-installer", required=True, type=Path)
     parser.add_argument("--directx-installer", required=True, type=Path)
+    parser.add_argument("--version", type=release_version)
+    parser.add_argument("--application", type=Path, default=ROOT / "dist" / "OpenRivals")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "full")
+    parser.add_argument("--native-output", type=Path, help="Write provenance separately without replacing native/.")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Build this release on Windows.")
-    application = ROOT / "dist" / "OpenRivals"
+    application = args.application.resolve()
     if not (application / "OpenRivals.exe").is_file() or any((application / name).exists() for name in ("data", "runtime", "source")):
         parser.error("Build a clean application first using scripts\\build_release.py.")
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    output = ROOT / "dist" / "full"
-    output.mkdir()
-    provenance = native_snapshot()
+    version = args.version or tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    output = args.output.resolve()
+    output.mkdir(parents=True)
+    provenance = native_snapshot(args.native_output)
     staging = Path(tempfile.mkdtemp(prefix="full-runtime-", dir=ROOT / "build"))
     try:
         shutil.copytree(application, staging, dirs_exist_ok=True)

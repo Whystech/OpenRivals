@@ -1,5 +1,6 @@
 """Build the portable Windows application, never the game or private runtime."""
 
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -10,18 +11,25 @@ import sys
 import tomllib
 import zipfile
 
+from openrivals.release_build import release_version
+
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def main():
-    if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", type=release_version)
+    parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    if (sys.platform != "win32" or sys.maxsize <= 2**32
+            or platform.machine().lower() not in ("amd64", "x86_64")):
         raise SystemExit("Build this release using 64-bit Python on Windows.")
-    distribution = ROOT / "dist"
+    distribution = args.output.resolve()
     application = distribution / "OpenRivals"
     if (application / "data").exists() or (application / "runtime").exists():
         raise SystemExit("The build output contains user data/game files. Move that installation before rebuilding.")
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    version = args.version or tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     command = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
         "--contents-directory", ".", "--name", "OpenRivals",

@@ -22,6 +22,9 @@ let stateRevision = 0;
 let panelClosed = false;
 let inventoryData;
 let inventoryView = "list";
+let catalogueSelection;
+let inventorySelection;
+let catalogueRequest = 0;
 let pilotPictures;
 let mapScript;
 let installationTimer;
@@ -415,6 +418,7 @@ function render(liveOnly = false) {
   clearTimeout(pollTimer);
   if (active || away?.active || state.multiplayer?.hosting) pollTimer = setTimeout(pollServers, servers.state === "starting" ? 1000 : 3000);
   renderMapSupport();
+  renderInventoryEditorState();
   if (liveOnly) return;
 
   $("#pilot-list").replaceChildren();
@@ -701,6 +705,8 @@ async function loadInventory() {
   $("#inventory-content").hidden = true;
   $("#inventory-tooltip").hidden = true;
   inventoryData = null;
+  inventorySelection = null;
+  $("#inventory-edit-card").hidden = true;
   $("#inventory-items").replaceChildren();
   if (!state.game.ready) {
     message.textContent = state.game.error;
@@ -735,14 +741,41 @@ function itemType(kind) {
   return itemTypes[kind] ?? (Number.isInteger(kind) ? `Type ${kind}` : "Unknown type");
 }
 
+function renderNativeItemText(target, text) {
+  target.replaceChildren();
+  let color = "";
+  let start = 0;
+  for (const match of text.matchAll(/\\([rgbycmweqaptln])/g)) {
+    if (match.index > start) target.append(node("span", color ? `native-color-${color}` : "", text.slice(start, match.index)));
+    if (match[1] === "n") target.append("\n");
+    else color = color === match[1] ? "" : match[1];
+    start = match.index + match[0].length;
+  }
+  if (start < text.length) target.append(node("span", color ? `native-color-${color}` : "", text.slice(start)));
+}
+
+function hasItemQuantity(item) {
+  return item.countable === true || item.has_charges === true;
+}
+
 function showItemDetails(item, target) {
   const tooltip = $("#inventory-tooltip");
   tooltip.replaceChildren(node("h3", "", item.name || `Item #${item.item_id}`));
+  if (item.icon) {
+    const picture = node("img", "catalogue-preview-icon");
+    picture.src = item.icon;
+    picture.alt = item.name || `Item #${item.item_id}`;
+    tooltip.prepend(picture);
+  }
   tooltip.append(node("p", "eyebrow", itemType(item.kind)));
-  if (item.description) tooltip.append(node("p", "", item.description));
+  if (item.description) {
+    const description = node("p", "item-description");
+    renderNativeItemText(description, item.description);
+    tooltip.append(description);
+  }
   const details = node("dl", "item-stats");
   const values = [
-    ["Quantity", item.quantity], ["Enchants", item.enchants],
+    ["Quantity", hasItemQuantity(item) ? item.quantity : undefined], ["Enchants", item.enchants],
     ["Required level", item.required_level], ["Required gear mask", item.required_gear],
     ["Base ability (min)", item.ability_min], ["Base ability (max)", item.ability_max],
     ["Weight", item.weight], ["Base hit rate", item.hit_rate], ["Base defense", item.defense],
@@ -753,7 +786,7 @@ function showItemDetails(item, target) {
     if (value === undefined || value === null || (value === 0 && !["Quantity", "Enchants"].includes(label))) continue;
     details.append(node("dt", "", label), node("dd", "", Number.isInteger(value) ? value.toLocaleString() : Number(value.toFixed(4)).toLocaleString()));
   }
-  tooltip.append(details, node("p", "hint", "Base template stats only; not the final enchanted or buffed values."));
+  tooltip.append(details);
   if (item.icon_error) tooltip.append(node("p", "hint", `Picture unavailable: ${item.icon_error}`));
   tooltip.hidden = false;
   const bounds = target.getBoundingClientRect();
@@ -764,7 +797,7 @@ function showItemDetails(item, target) {
 function itemTile(item) {
   const tile = node("button", `item-tile ${item.wear ? "is-equipped" : ""}`);
   tile.type = "button";
-  tile.setAttribute("aria-label", `${item.name || `Item #${item.item_id}`}, quantity ${item.quantity}${item.wear ? ", equipped" : ""}`);
+  tile.setAttribute("aria-label", `${item.name || `Item #${item.item_id}`}${hasItemQuantity(item) ? `, quantity ${item.quantity}` : ""}${item.wear ? ", equipped" : ""}`);
   if (item.icon) {
     const image = node("img", "item-picture");
     image.src = item.icon;
@@ -773,8 +806,8 @@ function itemTile(item) {
   } else {
     tile.append(node("span", "missing-icon", "No picture"));
   }
-  tile.append(node("span", "item-quantity", `x${item.quantity.toLocaleString()}`),
-    node("span", "item-name", item.name || `Item #${item.item_id}`));
+  if (hasItemQuantity(item)) tile.append(node("span", "item-quantity", `x${item.quantity.toLocaleString()}`));
+  tile.append(node("span", "item-name", item.name || `Item #${item.item_id}`));
   attachItemDetails(tile, item);
   return tile;
 }
@@ -830,13 +863,25 @@ function renderInventoryItems() {
         node("td", "", item.quantity),
         node("td", "", item.enchants),
       );
+      const controls = node("td");
+      const edit = node("button", "secondary inventory-edit-button", "Edit");
+      edit.type = "button";
+      edit.dataset.editable = String(item.editable === true);
+      edit.disabled = !inventoryEditorAvailable() || item.editable !== true;
+      edit.title = item.editable ? "Edit this cargo stack" : "Equipped, active, currency or unsupported item";
+      edit.onclick = () => selectInventoryItem(item);
+      controls.append(edit);
+      row.append(controls);
       $("#inventory-items").append(row);
-      $("#inventory-gallery").append(itemTile(item));
+      const galleryEntry = node("div");
+      galleryEntry.append(itemTile(item), edit.cloneNode(true));
+      galleryEntry.lastChild.onclick = () => selectInventoryItem(item);
+      $("#inventory-gallery").append(galleryEntry);
     }
     if (!filtered.length) {
       const message = items.length ? "No items match your filters." : "This character has no equipment or cargo.";
       const cell = node("td", "hint", message);
-      cell.colSpan = 3;
+      cell.colSpan = 4;
       const row = node("tr");
       row.append(cell);
       $("#inventory-items").append(row);
@@ -848,6 +893,109 @@ function renderInventoryItems() {
     $(`#inventory-${view}-view`).setAttribute("aria-pressed", String(inventoryView === view));
   }
 }
+
+function inventoryEditorAvailable() {
+  return state?.api_features?.includes("inventory-editor") && state.game.ready
+    && state.servers.state === "stopped" && !["running", "starting"].includes(state.client.state);
+}
+
+function renderInventoryEditorState() {
+  const available = Boolean(inventoryEditorAvailable());
+  $("#inventory-editor-status").textContent = !state?.api_features?.includes("inventory-editor")
+    ? "Inventory editing requires the updated backend. Close and reopen the dashboard, then refresh this page."
+    : available ? "Offline editor ready. Edits are saved to SQL and portable checkpoints."
+      : "Read-only while playing: exit the game and stop all local servers to edit inventory.";
+  $("#inventory-add-fields").disabled = !available;
+  $("#inventory-edit-fields").disabled = !available;
+  for (const button of document.querySelectorAll(".inventory-edit-button")) {
+    button.disabled = !available || button.dataset.editable !== "true";
+  }
+}
+
+function selectInventoryItem(item) {
+  if (!inventoryEditorAvailable() || item.editable !== true) return;
+  inventorySelection = item;
+  $("#inventory-tooltip").hidden = true;
+  $("#inventory-edit-card").hidden = false;
+  $("#inventory-edit-selection").textContent = `${item.name} / item ${item.item_id} / stack ${item.id}`;
+  $("#inventory-edit-quantity").value = item.countable ? item.quantity : 1;
+  $("#inventory-edit-quantity").disabled = !item.countable;
+  $("#inventory-save-quantity").hidden = !item.countable;
+  $("#inventory-edit-card").scrollIntoView({block: "nearest", behavior: "smooth"});
+}
+
+async function editInventory(data) {
+  if (!inventoryData?.character) throw new Error("Refresh inventory and select a real pilot.");
+  const profile = inventoryData.character.profile_id;
+  await action("inventory.edit", {profile_id: profile, ...data});
+  await loadInventory();
+  notify("Inventory updated and portable checkpoint saved.");
+}
+
+for (const [kind, label] of Object.entries(itemTypes)) {
+  if (Number(kind) <= 37) $("#item-catalogue-type").add(new Option(label, kind));
+}
+$("#item-catalogue-form").onsubmit = (event) => {
+  event.preventDefault();
+  const generation = ++catalogueRequest;
+  perform(async () => {
+    const filters = new URLSearchParams({q: $("#item-catalogue-search").value.trim()});
+    for (const [key, selector] of [["kind", "#item-catalogue-type"], ["max_level", "#item-catalogue-level"]]) {
+      if ($(selector).value !== "") filters.set(key, $(selector).value);
+    }
+    const result = await request(`/api/item-catalogue?${filters}`);
+    if (generation !== catalogueRequest) return;
+    catalogueSelection = null;
+    $("#inventory-add-form").hidden = true;
+    $("#item-catalogue-results").replaceChildren();
+    $("#item-catalogue-status").textContent = result.truncated
+      ? "Showing the first 50 matches. Refine the name or enter an exact item number."
+      : `${result.items.length} matching items.`;
+    for (const item of result.items) {
+      const button = node("button", "secondary",
+        `${item.name} / #${item.item_id} / ${itemType(item.kind)} / level ${item.required_level}`);
+      button.type = "button";
+      button.setAttribute("aria-pressed", "false");
+      attachItemDetails(button, item);
+      button.onclick = () => {
+        catalogueSelection = item;
+        for (const other of $("#item-catalogue-results").children) other.setAttribute("aria-pressed", String(other === button));
+        renderNativeItemText($("#inventory-add-selection"), `${item.name} (#${item.item_id}). ${item.description || ""}`);
+        $("#inventory-add-quantity").value = 1;
+        $("#inventory-add-quantity").max = item.countable ? 2000000000 : 1;
+        $("#inventory-add-form").hidden = false;
+        renderInventoryEditorState();
+      };
+      $("#item-catalogue-results").append(button);
+    }
+  });
+};
+$("#inventory-add-form").onsubmit = (event) => {
+  event.preventDefault();
+  if (!catalogueSelection) return;
+  perform(() => editInventory({
+    operation: "add", item_id: catalogueSelection.item_id,
+    quantity: Number($("#inventory-add-quantity").value),
+  }));
+};
+$("#inventory-edit-form").onsubmit = (event) => {
+  event.preventDefault();
+  if (!inventorySelection) return;
+  perform(() => editInventory({
+    operation: "quantity", item_uid: inventorySelection.id, expected_quantity: inventorySelection.quantity,
+    quantity: Number($("#inventory-edit-quantity").value),
+  }));
+};
+$("#inventory-remove").onclick = () => {
+  if (!inventorySelection || !confirm(`Remove this entire stack of ${inventorySelection.name}?`)) return;
+  perform(() => editInventory({
+    operation: "remove", item_uid: inventorySelection.id, expected_quantity: inventorySelection.quantity,
+  }));
+};
+$("#inventory-edit-cancel").onclick = () => {
+  inventorySelection = null;
+  $("#inventory-edit-card").hidden = true;
+};
 
 $("#inventory-search").oninput = renderInventoryItems;
 $("#inventory-type").onchange = renderInventoryItems;

@@ -6,8 +6,9 @@ Import-Module SQLPS -DisableNameChecking
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Use a new empty output directory for each seed build.' }
 New-Item -ItemType Directory -Path $output | Out-Null
-$grants = & icacls.exe $output /grant 'NT SERVICE\MSSQL$OPENRIVALS:(OI)(CI)M'
-if ($LASTEXITCODE -ne 0) { throw 'Could not grant the dedicated SQL service access to seed output.' }
+$builderSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$grants = & icacls.exe $output /grant "*${builderSid}:(OI)(CI)F" 'NT SERVICE\MSSQL$OPENRIVALS:(OI)(CI)M'
+if ($LASTEXITCODE -ne 0) { throw 'Could not grant the builder and dedicated SQL service access to seed output.' }
 $server = New-Object Microsoft.SqlServer.Management.Smo.Server('lpc:.\OPENRIVALS')
 $server.ConnectionContext.StatementTimeout = 180
 $names = [ordered]@{

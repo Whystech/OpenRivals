@@ -15,6 +15,7 @@ from .prepare_runtime import SERVER, RuntimeSetupError, check_system
 from .database import DatabaseError
 from .display import apply_borderless, desktop_size
 from .storage import DISPLAY_DEFAULTS, ROOT, display_settings
+from .transformation_cards import TransformationCards
 
 
 LOG = logging.getLogger("openrivals")
@@ -231,7 +232,7 @@ class GameClient:
     def launch(self, profile_id, *, display=None):
         display = display_settings(DISPLAY_DEFAULTS if display is None else display)
         with self.lock:
-            self.require_stopped()
+            self.require_recovery_stopped()
             if self.remote_identity is None and self.servers.snapshot()["state"] != "running":
                 raise RuntimeSetupError("Start all five local game servers before launching the client.")
             self.state = "starting"
@@ -246,6 +247,7 @@ class GameClient:
             borderless = display["mode"] == "borderless"
             size = desktop_size() if borderless else tuple(map(int, display["resolution"].split("x")))
             identity = self.remote_identity or self.database.login_identity(profile_id)
+            TransformationCards(self.database).prepare_client(CLIENT)
             with self.authenticate(identity) as arguments:
                 if len(arguments) != 13:
                     raise RuntimeSetupError("Unexpected original-client launch argument layout.")

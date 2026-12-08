@@ -88,6 +88,7 @@ class Database:
     def initialize(self):
         from .destruction_auction import DestructionAuction
         from .mission_credits import MissionCredits
+        from .transformation_cards import TransformationCards
 
         if not self.status()["ready"]:
             raise DatabaseError("Clean OpenRivals databases must be prepared before character integration.")
@@ -107,6 +108,7 @@ class Database:
         )
         MissionCredits(self).initialize()
         DestructionAuction(self).initialize()
+        TransformationCards(self).initialize()
 
     def characters(self):
         rows = self.query(
@@ -354,16 +356,18 @@ class Database:
         return identity
 
     def inventory(self, character_id):
+        from .inventory import ITEM_FILTER
+
         if isinstance(character_id, bool) or not isinstance(character_id, int) or character_id <= 0:
             raise DatabaseError("Choose a valid game character.")
         tables = self.query(
             "atum2_db_1",
-            """
+            f"""
             IF NOT EXISTS (
                 SELECT 1 FROM dbo.td_Character
                 WHERE UniqueNumber = @character AND (Race & 16384) = 0
             ) THROW 50001, 'Game character no longer exists.', 1;
-            SELECT s.UniqueNumber AS id, s.ItemNum AS item_id, i.ItemName AS name,
+            SELECT CONVERT(varchar(20),s.UniqueNumber) AS id, s.ItemNum AS item_id, i.ItemName AS name,
                 s.CurrentCount AS quantity, s.Wear AS wear,
                 s.ItemWindowIndex AS slot, s.NumOfEnchants AS enchants,
                 i.SourceIndex AS icon_source, i.Kind AS kind,
@@ -372,7 +376,12 @@ class Database:
                 i.AbilityMax AS ability_max, i.Weight AS weight,
                 i.HitRate AS hit_rate, i.Defense AS defense, i.Range AS range,
                 i.Endurance AS endurance, i.ReAttacktime AS reattack_ms,
-                i.ShotNum AS shots, i.MultiNum AS volleys, i.Price AS base_price
+                i.ShotNum AS shots, i.MultiNum AS volleys, i.Price AS base_price,
+                CAST(dbo.atum_IsCountableItem(i.Kind) AS bit) AS countable,
+                CAST(CASE WHEN dbo.atum_IsChargableItem(i.Kind)=1 AND i.Charging>0
+                    THEN 1 ELSE 0 END AS bit) AS has_charges,
+                CAST(CASE WHEN {ITEM_FILTER} AND s.Wear=0 AND s.UsingTimeStamp=0
+                    THEN 1 ELSE 0 END AS bit) AS editable
             FROM dbo.td_Store AS s
             INNER JOIN dbo.td_Character AS c
                 ON c.UniqueNumber = @character AND s.Possess = c.UniqueNumber

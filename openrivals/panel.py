@@ -101,7 +101,7 @@ class PanelServer(ThreadingHTTPServer):
             "display_resolutions": list(DISPLAY_RESOLUTIONS),
             "display_modes": list(DISPLAY_MODES),
             "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking",
-                             "installation", "portable-saves", "multiplayer-sessions"],
+                             "installation", "portable-saves", "multiplayer-sessions", "inventory-editor"],
             "npc_limits": dict(NPC_LIMITS),
             "runtime": runtime,
             "game": game,
@@ -212,19 +212,21 @@ class PanelServer(ThreadingHTTPServer):
             None,
         )
         items = self.database.inventory(character["id"]) if character else []
-        for item in items:
-            try:
-                item["icon"] = item_icon(item.get("icon_source"))
-                item["icon_error"] = None
-            except IconError as error:
-                LOG.warning("Item %s icon unavailable: %s", item.get("item_id", item["id"]), error)
-                item["icon"] = None
-                item["icon_error"] = str(error)
+        self.add_item_icons(items)
         return {
             "character": character,
             "items": items,
         }
 
+    def add_item_icons(self, items):
+        for item in items:
+            try:
+                item["icon"] = item_icon(item.get("icon_source"))
+                item["icon_error"] = None
+            except IconError as error:
+                LOG.warning("Item %s icon unavailable: %s", item.get("item_id", item.get("id")), error)
+                item["icon"] = None
+                item["icon_error"] = str(error)
     def action(self, payload):
         self.require_setup_idle()
         with self.operation_lock:
@@ -287,6 +289,9 @@ class PanelServer(ThreadingHTTPServer):
                 self.portable_saves.cancel_import()
             return
         self.portable_saves.require_idle()
+        if action == "inventory.edit":
+            self.edit_inventory(data)
+            return
         if action == "destruction_auction.save":
             self.require_local_database()
             self.client.require_stopped()
@@ -376,6 +381,35 @@ class PanelServer(ThreadingHTTPServer):
                     if any(item["profile_id"] == identifier for item in game["characters"]):
                         raise ValidationError("This profile has a game save. Game-pilot deletion is not implemented; nothing was deleted.")
         self.store.mutate(action, data)
+
+    def edit_inventory(self, data):
+        from .inventory import InventoryEditor
+
+        self.require_local_database()
+        if self.coop.peer_server:
+            raise ValidationError("Stop hosting before editing inventory.")
+        self.client.require_recovery_stopped()
+        self.require_offline()
+        state = self.store.snapshot()
+        identifier = data.get("profile_id")
+        if identifier != state["selected_pilot"]:
+            raise ValidationError("The selected pilot changed. Refresh inventory before editing.")
+        if set(data)-{"profile_id", "operation", "item_id", "item_uid", "quantity", "expected_quantity"}:
+            raise ValidationError("Unsupported inventory edit fields.")
+        command = InventoryEditor.command(
+            identifier, data.get("operation"),
+            **{key: value for key, value in data.items() if key not in ("profile_id", "operation")},
+        )
+        with self.portable_saves.lock:
+            self.portable_saves.capture(identifier)
+            self.database.query(*command)
+            try:
+                self.portable_saves.capture(identifier)
+            except (DatabaseError, ValidationError, OSError) as error:
+                raise DatabaseError(
+                    f"Inventory was updated, but its new checkpoint failed: {error}. "
+                    "Refresh inventory and export a checkpoint before playing."
+                ) from error
 
     def market_status(self):
         state = self.snapshot()
@@ -487,6 +521,24 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/inventory":
                 if self.authorized():
                     self.reply(200, self.server.inventory())
+            elif path == "/api/item-catalogue":
+                if self.authorized():
+                    from .inventory import InventoryEditor
+
+                    self.server.require_local_database()
+                    parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    if set(parameters)-{"q", "kind", "max_level"} or any(len(value)!=1 for value in parameters.values()):
+                        raise ValidationError("Provide one value per item search filter.")
+                    filters = {}
+                    for key in ("kind", "max_level"):
+                        if key in parameters:
+                            value = parameters[key][0]
+                            if len(value)>3 or not value.isascii() or not value.isdecimal():
+                                raise ValidationError("Item filters must be whole numbers.")
+                            filters[key] = int(value)
+                    result = InventoryEditor(self.server.database).search(parameters.get("q", [""])[0], **filters)
+                    self.server.add_item_icons(result["items"])
+                    self.reply(200, result)
             elif path == "/api/market":
                 if self.authorized():
                     self.reply(200, self.server.market_status())

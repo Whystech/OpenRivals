@@ -272,7 +272,8 @@
         <p id="inventory-message" role="status">Select a pilot with a real game character to view its equipment and cargo.</p>      </article>
       <div id="inventory-content" hidden>
         <div class="toolbar"><h2 id="inventory-title"></h2><button id="refresh-inventory" class="secondary">Refresh inventory</button></div>
-        <p class="hint">Last saved database snapshot, not live server memory. Refresh after a normal game save. Base item stats exclude enchantments, random modifiers and active buffs. Live equipping is not connected yet.</p>
+        <p class="hint">Last saved database snapshot, not live server memory. Exit the game and stop local servers to edit.</p>
+        <p id="inventory-editor-status" class="hint" role="status"></p>
         <div class="inventory-layout">
           <aside class="card pilot-inventory">
             <div class="eyebrow">YOUR LOADOUT</div>
@@ -280,6 +281,43 @@
             <p class="hint">Hover, focus or tap an item to inspect it.</p>
           </aside>
           <div class="stack">
+            <article class="card">
+              <h2>Add items</h2>
+              <p class="hint">Search the item catalogue, including hologram cards and capsules. Equipment is added one piece at a time. Skills, pets and SPI are not edited here.</p>
+              <form id="item-catalogue-form" class="inventory-tools">
+                <label for="item-catalogue-search">Item name or number</label>
+                <input id="item-catalogue-search" type="search" maxlength="80" placeholder="Hologram, capsule, weapon name, or item ID">
+                <label for="item-catalogue-type">Item type</label>
+                <select id="item-catalogue-type"><option value="">All item types</option></select>
+                <label for="item-catalogue-level">Maximum required level</label>
+                <input id="item-catalogue-level" type="number" min="1" max="255" step="1" placeholder="Any level">
+                <button type="submit" class="secondary">Search catalogue</button>
+              </form>
+              <p id="item-catalogue-status" class="hint" role="status">Search by name/number or choose filters. Hover or focus a match for a small item picture.</p>
+              <div id="item-catalogue-results" class="catalogue-results"></div>
+              <form id="inventory-add-form" hidden>
+                <fieldset id="inventory-add-fields" disabled>
+                  <p id="inventory-add-selection"></p>
+                  <label for="inventory-add-quantity">Quantity</label>
+                  <input id="inventory-add-quantity" type="number" min="1" max="2000000000" step="1" value="1" required>
+                  <button type="submit">Add to cargo</button>
+                </fieldset>
+              </form>
+            </article>
+            <article id="inventory-edit-card" class="card" hidden>
+              <h2>Edit cargo stack</h2>
+              <p id="inventory-edit-selection"></p>
+              <form id="inventory-edit-form">
+                <fieldset id="inventory-edit-fields" disabled>
+                  <label for="inventory-edit-quantity">Stack quantity</label>
+                  <input id="inventory-edit-quantity" type="number" min="1" max="2000000000" step="1" required>
+                  <button id="inventory-save-quantity" type="submit">Save quantity</button>
+                  <button id="inventory-remove" type="button" class="danger">Remove item</button>
+                </fieldset>
+                <button id="inventory-edit-cancel" type="button" class="secondary">Cancel</button>
+              </form>
+              <p class="hint">A portable checkpoint is saved before and after each edit. Equipped or active items must first be unequipped or deactivated in game. Editing does not auto-equip items.</p>
+            </article>
             <article class="card">
               <div class="section-title"><h2>Equipped items</h2><span>SAVED LOADOUT</span></div>
               <div id="inventory-equipped" class="equipment-grid"></div>
@@ -300,7 +338,7 @@
               <p id="inventory-count" class="hint" role="status"></p>
               <div id="inventory-list" class="inventory-table">
                 <table>
-                  <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Enchants</th></tr></thead>
+                  <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Enchants</th><th scope="col">Edit</th></tr></thead>
                   <tbody id="inventory-items"></tbody>
                 </table>
               </div>

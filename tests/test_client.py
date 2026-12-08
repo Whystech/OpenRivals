@@ -121,6 +121,11 @@ class ClientTests(unittest.TestCase):
 
 class ManagedClientTests(unittest.TestCase):
     def setUp(self):
+        self.cards = self.enterContext(patch("openrivals.client.TransformationCards"))
+        self.enterContext(patch(
+            "openrivals.client.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, "INFO: No tasks are running.\n", ""),
+        ))
         self.database = Mock()
         self.database.login_identity.return_value = ClientTests.identity
         self.servers = Mock()
@@ -141,6 +146,7 @@ class ManagedClientTests(unittest.TestCase):
         self.client.worker.join(timeout=3)
         self.assertEqual(self.client.snapshot()["state"], "running")
         self.spawn.assert_called_once_with(self.arguments)
+        self.cards.return_value.prepare_client.assert_called_once()
         with self.assertRaises(RuntimeSetupError):
             self.client.launch("a" * 32)
         self.assertEqual(self.spawn.call_count, 1)
@@ -149,6 +155,15 @@ class ManagedClientTests(unittest.TestCase):
         self.process.poll.return_value = 0
         self.assertEqual(self.client.snapshot()["state"], "exited")
         self.client.require_stopped()
+
+    def test_invalid_card_cache_prevents_native_launch(self):
+        self.cards.return_value.prepare_client.side_effect = DatabaseError("Invalid card cache")
+        with self.assertLogs("openrivals", "ERROR"):
+            self.client.launch("a" * 32)
+            self.client.worker.join(timeout=3)
+        self.assertEqual(self.client.snapshot()["state"], "failed")
+        self.assertIn("Invalid card cache", self.client.snapshot()["message"])
+        self.spawn.assert_not_called()
 
     def test_immediate_native_exit_is_a_failure_even_with_zero_exit_code(self):
         self.process.wait.side_effect = None
