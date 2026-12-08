@@ -40,6 +40,8 @@ def main():
     if not (application / "OpenRivals.exe").is_file():
         raise SystemExit("The Windows application was not produced.")
     shutil.copyfile(ROOT / "README.md", application / "README.md")
+    (application / "docs").mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / "docs" / "DEVELOPMENT.md", application / "docs" / "DEVELOPMENT.md")
     archive = distribution / f"OpenRivals-{version}-windows-x64.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
         for path in sorted(application.rglob("*")):
