@@ -26,6 +26,7 @@
       <a href="#pilots" data-group="saves"><svg class="icon" aria-hidden="true"><use href="#icon-pilot"/></svg> Pilots &amp; saves <span id="pilot-count" class="nav-count">0</span></a>
       <a href="#worlds" data-group="world"><svg class="icon" aria-hidden="true"><use href="#icon-world"/></svg> World tools</a>
       <a href="#events" data-group="events"><svg class="icon" aria-hidden="true"><use href="#icon-events"/></svg> Events</a>
+      <a href="#happy-hour" data-group="happy-hour"><svg class="icon" aria-hidden="true"><use href="#icon-events"/></svg> Happy Hour</a>
       <a href="#display" data-group="client"><svg class="icon" aria-hidden="true"><use href="#icon-client"/></svg> Client</a>
       <a href="#setup" data-group="server"><svg class="icon" aria-hidden="true"><use href="#icon-server"/></svg> Server &amp; panel</a>
     </nav>
@@ -126,44 +127,18 @@
       <div class="event-metrics">
         <article class="card"><span class="eyebrow">ACTIVE WINDOWS</span><strong id="event-active-count">--</strong><span>Configured now</span></article>
         <article class="card"><span class="eyebrow">UP NEXT</span><strong id="event-upcoming-count">--</strong><span>Starts in the next 30 days</span></article>
-        <article class="card"><span class="eyebrow">HAPPY HOUR</span><strong id="event-happy-count">--</strong><span>Weekly bonus rules</span></article>
       </div>
       <div class="event-agenda">
         <article class="card"><div class="toolbar"><h2><span class="event-dot"></span>Active events</h2><span class="badge">NOW</span></div><div id="event-active" class="event-timeline"></div></article>
         <article class="card"><div class="toolbar"><h2>On the horizon</h2><span class="badge">NEXT 30 DAYS</span></div><div id="event-upcoming" class="event-timeline"></div></article>
       </div>
-      <article class="card event-happy-card">
-        <div class="toolbar"><div><div class="eyebrow">RECURRING BONUSES</div><h2>Happy Hour flight plan</h2></div><span class="badge">WEEKLY</span></div>
-        <p class="hint">Weekday times repeat inside each nation's overall event period. The first matching rule wins within a nation; all-nation bonuses can also apply. Native pilot eligibility and level limits still apply.</p>
-        <p class="hint">Bonuses below are percentages: +25% XP means 1.25x base XP. The imported +2,500% rule really means 26x base, not 2.5%. All-nation and nation bonuses can stack when their level limits match.</p>
-        <div class="event-table-wrap"><table class="event-table"><thead><tr><th>Day / host time</th><th>Nation</th><th>Levels</th><th>XP bonus</th><th>Drop bonus</th><th>SPI / WP bonus</th></tr></thead><tbody id="event-happy-hours"></tbody></table></div>
-        <details class="happy-editor">
-          <summary>Edit Happy Hour bonuses, days and times</summary>
-          <form id="happy-form">
-            <div class="toolbar"><div><label for="happy-plan">Nation / server plan</label><select id="happy-plan"></select></div><button id="happy-reload" class="secondary" type="button">Reload saved plan</button></div>
-            <p class="hint">Only this plan changes. Other nation plans may still grant bonuses. Pick weekly days and time windows inside a finite overall period. Remove every weekly rule to disable this plan. No values change until you save.</p>
-            <fieldset id="happy-fields" disabled>
-              <legend>Overall activation period / host local time</legend>
-              <div class="happy-rule-grid"><div><label for="happy-start">Starts</label><input id="happy-start" type="datetime-local" step="1" required></div><div><label for="happy-end">Ends</label><input id="happy-end" type="datetime-local" step="1" required></div></div>
-              <div class="event-presets"><button class="secondary" type="button" data-happy-days="7">Next 7 days</button><button class="secondary" type="button" data-happy-days="30">Next 30 days</button></div>
-              <p id="happy-period-warning" class="hint"></p>
-              <div class="toolbar"><h3>Weekly windows</h3><span id="happy-rule-count" class="hint"></span></div>
-              <p class="hint">Times repeat weekly, not permanently. No overnight windows: split those over two days. Times for the same day must not overlap. Percentages are bonuses, not total multipliers.</p>
-              <div class="quick-links"><button id="happy-add-rule" class="secondary" type="button">Add weekly window</button><button id="happy-copy-bonuses" class="secondary" type="button">Use first window's bonuses for all windows</button></div>
-              <div id="happy-rules" class="happy-rules"></div>
-            </fieldset>
-            <p id="happy-save-status" class="hint" role="status"></p>
-            <button id="happy-save" class="primary" type="submit" disabled>Save Happy Hour plan</button>
-          </form>
-        </details>
-      </article>
+      <div class="notice">Happy Hour schedules and bonuses are managed only on the <a class="text-link" href="#happy-hour">Happy Hour page &rarr;</a>. They are not listed or edited in this calendar.</div>
       <div class="section-title"><h2>Event catalogue</h2><span>NATIVE RULES / CUSTOM DATES</span></div>
       <p class="hint">Set a period to replace an event's existing dates, not create duplicate spawns. Previous rows are recorded in SQL history. Variant family names do not repair missing native spawn definitions. Item rewards are listed separately below.</p>
       <div class="event-workbench">
         <div>
-          <div class="event-filters">
-            <div><label for="event-search">Find an event</label><input id="event-search" type="search" placeholder="Santa, Vipera, Happy Hour..." maxlength="100"></div>
-            <div><label for="event-kind">Category</label><select id="event-kind"><option value="">All categories</option><option value="monster">Monster events</option><option value="happy_hour">Happy Hour periods</option></select></div>
+          <div class="event-filters event-catalogue-filters">
+            <div><label for="event-search">Find an event</label><input id="event-search" type="search" placeholder="Santa, Vipera..." maxlength="100"></div>
             <div><label for="event-filter">Availability</label><select id="event-filter"><option value="">All events</option><option value="expired">Expired</option><option value="active">In date window</option><option value="upcoming">Scheduled</option><option value="reference">Reference only</option></select></div>
           </div>
           <p id="event-results" class="hint"></p>
@@ -197,6 +172,45 @@
         <p id="reward-status" class="hint" role="status">Reading native rewards...</p>
         <div class="event-table-wrap"><table class="event-table reward-table"><thead><tr><th>Level</th><th>Reward</th><th>Quantity</th><th>Eligibility</th><th>Action</th></tr></thead><tbody id="reward-list"></tbody></table></div>
         <div class="event-pagination"><button id="reward-previous" class="secondary" type="button">Previous</button><span id="reward-page" class="hint"></span><button id="reward-next" class="secondary" type="button">Next</button></div>
+      </article>
+    </section>
+    <section id="page-happy-hour" class="page" hidden>
+      <div class="event-hero card">
+        <div><div class="eyebrow">WORLD BONUSES / WEEKLY SCHEDULE</div><h1>Happy Hour.</h1><p class="intro">Control the bonuses, which days they repeat, and exactly which hours they apply.</p></div>
+        <button id="refresh-happy" class="quiet" type="button">Refresh Happy Hour</button>
+      </div>
+      <p id="happy-status" class="hint" role="status">Reading native Happy Hour schedules...</p>
+      <div class="notice">All dates and hours use the <strong>host PC's local time</strong>. A window of 00:00-23:59 is effectively all day, not one hour. Changes apply after Save and the next game-server start.</div>
+      <article class="card">
+        <div class="toolbar"><h2>Currently active Happy Hours</h2><span id="happy-active-count" class="badge">CHECKING</span></div>
+        <p id="happy-active-status" class="hint" role="status">Checking which saved windows match the host's current local time...</p>
+        <div id="happy-active" class="event-timeline"></div>
+      </article>
+      <article class="card">
+        <h2>Saved Happy Hour plans</h2>
+        <p id="happy-plans-status" class="hint" role="status">Loading saved plans...</p>
+        <div class="event-table-wrap"><table class="event-table"><thead><tr><th>Plan</th><th>Saved weekly windows</th><th>Action</th></tr></thead><tbody id="happy-plans-overview"></tbody></table></div>
+        <p class="hint">All nations is its own bonus plan, not a master switch. Disabling it does not disable BCU, ANI or Undecided. A plan with zero windows has no recurring weekly bonuses.</p>
+      </article>
+      <article class="card event-happy-card">
+        <div class="toolbar"><h2 id="happy-editing-name">Choose a plan to edit</h2><a class="text-link" href="#events">Event calendar &rarr;</a></div>
+        <form id="happy-form" class="happy-editor">
+          <div class="toolbar"><div><label for="happy-plan">Nation / server plan</label><select id="happy-plan"></select></div><button id="happy-reload" class="secondary" type="button">Reload saved plan</button></div>
+          <p id="happy-plan-scope" class="notice" role="status"></p>
+          <p class="hint">Only this plan changes. Other nation plans may still grant bonuses. Choose an overall date range, then set the weekday, From/Until hours, level range and bonuses in each weekly window. Nothing changes until Save.</p>
+          <fieldset id="happy-fields" disabled>
+            <legend>Overall activation period / host local time</legend>
+            <div class="happy-rule-grid"><div><label for="happy-start">Starts</label><input id="happy-start" type="datetime-local" step="1" required></div><div><label for="happy-end">Ends</label><input id="happy-end" type="datetime-local" step="1" required></div></div>
+            <div class="event-presets"><button class="secondary" type="button" data-happy-days="7">Next 7 days</button><button class="secondary" type="button" data-happy-days="30">Next 30 days</button></div>
+            <p id="happy-period-warning" class="hint"></p>
+            <div class="toolbar"><h3>Weekly windows</h3><span id="happy-rule-count" class="hint"></span></div>
+            <p class="hint">Each window repeats on its chosen weekday inside the overall dates. For example, Saturday 18:00-20:00 means two hours every Saturday. Split overnight windows over two days; same-day windows must not overlap. Percentages are bonuses: 25 means +25%, not 25x.</p>
+            <div class="quick-links"><button id="happy-add-rule" class="secondary" type="button">Add weekly window</button><button id="happy-copy-bonuses" class="secondary" type="button">Use first window's bonuses for all windows</button><button id="happy-disable" class="quiet" type="button">Disable this plan</button></div>
+            <div id="happy-rules" class="happy-rules"></div>
+          </fieldset>
+          <p id="happy-save-status" class="hint" role="status"></p>
+          <button id="happy-save" class="primary" type="submit" disabled>Save Happy Hour plan</button>
+        </form>
       </article>
     </section>
     <section id="page-pilots" class="page" hidden>

@@ -19,6 +19,28 @@ index 5e68388..56fb2b3 100644
  		// end 2010. 12. 06. by jskim 윈도우 비활성화 일때 마우스 처리 안하게 함.
  		{
  			D3DXMATRIX  matTemp;
+diff --git a/Client/InterfaceLib/main/INFItemInfo.cpp b/Client/InterfaceLib/main/INFItemInfo.cpp
+index 21631c5..501d95e 100644
+--- a/Client/InterfaceLib/main/INFItemInfo.cpp
++++ b/Client/InterfaceLib/main/INFItemInfo.cpp
+@@ -5,6 +5,7 @@
+ #include "stdafx.h"
+ #include "GameDataLast.h"
+ #include "INFItemInfo.h"
++#include "OpenRivalsMembershipTooltip.h"
+ #include "AtumApplication.h"
+ #include "ShuttleChild.h"
+ #include "CharacterChild.h"				// 2005-07-21 by ispark
+@@ -6593,6 +6594,9 @@ void CINFItemInfo::SetExclusiveUser(int nParameterIndex)
+ void CINFItemInfo::SetParameter(int* index, BOOL bLinkItem, BOOL bArmorItem/*= FALSE*/, float RareValue/*= 0.0f*/)
+ //end 2010. 04. 21 by jskim 신규 럭키 머신 구현
+ {
++    if (OpenRivalsMembershipTooltip(*m_pRefITEM, *index, m_strItemInfo,
++        [](int number) -> const ITEM * { return g_pDatabase->GetServerItemInfo(number); }))
++        return;
+ 	// 내용
+ 	if(bLinkItem == TRUE)
+ 	{
 diff --git a/Client/ProjectAtum.sln b/Client/ProjectAtum.sln
 index 4611185..730f11c 100644
 --- a/Client/ProjectAtum.sln

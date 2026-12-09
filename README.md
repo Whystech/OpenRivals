@@ -48,11 +48,14 @@ Keep the dashboard open while playing. Exit the game normally before stopping
 its servers or closing the dashboard.
 
 **Rate presets are not implemented:** the general XP, drop and SPI multiplier
-presets are saved settings only; they do not affect gameplay. Use **Events >
-Happy Hour > Edit Happy Hour bonuses, days and times** for working native
+presets are saved settings only; they do not affect gameplay. Use the dedicated
+**Happy Hour** page for working native
 bonus percentages, weekly windows, level limits and finite activation dates.
 Enter `25` for a +25% bonus, not +2,500%. Nation and all-nation plans may stack.
 Save with clients/servers stopped, then start servers to load the settings.
+Set the From/Until hours for each weekday using the host PC's local time.
+**Disable this plan** removes its weekly windows from the draft; click
+**Save Happy Hour plan** to commit. Other nation/server plans remain unchanged.
 The separate NPC population
 and respawn controls are implemented and apply after restarting local servers.
 

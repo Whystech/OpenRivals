@@ -6,10 +6,10 @@ const labels = {
   play: "PLAY", pilots: "PILOTS & SAVES", inventory: "PILOTS & SAVES / INVENTORY",
   workshop: "PILOTS & SAVES / ITEMS & CURRENCY", gears: "PILOTS & SAVES / PROGRESSION",
   worlds: "WORLD TOOLS", map: "WORLD TOOLS / LIVE MAP", economy: "WORLD TOOLS / ECONOMY",
-  events: "EVENTS", display: "CLIENT", setup: "SERVER & PANEL",
+  events: "EVENTS", "happy-hour": "HAPPY HOUR", display: "CLIENT", setup: "SERVER & PANEL",
 };
 const pageGroups = {play: "play", pilots: "saves", inventory: "saves", workshop: "saves", gears: "saves",
-  worlds: "world", map: "world", economy: "world", events: "events", display: "client", setup: "server"};
+  worlds: "world", map: "world", economy: "world", events: "events", "happy-hour": "happy-hour", display: "client", setup: "server"};
 let state;
 let toastTimer;
 let busy = false;
@@ -151,7 +151,7 @@ function route() {
   $("#page-label").textContent = labels[current];
   if (["inventory", "workshop", "gears"].includes(current) && state) loadInventory();
   clearTimeout(eventTimer);
-  if (current === "events" && state) loadEvents();
+  if (["events", "happy-hour"].includes(current) && state) loadEvents();
 }
 
 function eventDateText(value) {
@@ -166,13 +166,17 @@ function calendarEntry(key) {
   return eventData?.catalogue.concat(eventData.item_rewards ?? []).find((entry) => entry.key === key);
 }
 
+function setEventStatus(message) {
+  for (const id of ["event-status", "happy-status"]) $(`#${id}`).textContent = message;
+}
+
 function renderEventControls() {
   if (!state) return;
   const local = state.worlds.find((world) => world.id === state.selected_world)?.kind === "local";
   const available = local && state.game.ready && state.api_features?.includes("event-calendar");
   if (!available && eventData) {
     clearEventCalendar();
-    $("#event-status").textContent = "Event schedules are available only for the prepared local world.";
+    setEventStatus("Event schedules are available only for the prepared local world.");
   }
   const current = calendarEntry(eventSelection?.key);
   const stale = current && current.revision !== eventSelection.revision;
@@ -189,6 +193,7 @@ function renderEventControls() {
   $("#event-dates").disabled = !available || !eventSelection?.editable;
   $("#event-save-status").textContent = reason;
   $("#refresh-events").disabled = !available || eventLoading;
+  $("#refresh-happy").disabled = !available || eventLoading;
   renderHappyControls();
   renderRewardControls();
 }
@@ -203,18 +208,38 @@ function renderHappyControls() {
   const stale = current && current.revision !== happyPlan.revision;
   const offline = state.servers.state === "stopped" && ["stopped", "exited"].includes(state.client.state)
     && !state.multiplayer?.hosting && !state.multiplayer?.away?.active;
+  const plans = eventData?.happy_hour_plans ?? [];
+  const otherRules = plans.filter(plan => plan.key !== happyPlan?.key).reduce((total, plan) => total + plan.rules.length, 0);
+  $("#happy-editing-name").textContent = happyPlan ? `Editing: ${happyPlan.name}` : "Choose a plan to edit";
+  $("#happy-plan-scope").textContent = !current ? "Load saved schedules to review this plan."
+    : `${current.name}: ${current.rules.length} saved weekly window(s)${current.rules.length ? "." : " - no weekly bonuses for this plan."} `
+      + (happyDirty ? `Unsaved draft: ${happyPlan.rules.length} window(s). The server will use the saved rules until you save and restart it. ` : "")
+      + `${otherRules} saved window(s) belong to other plans and are not changed here.`;
   $("#happy-fields").disabled = !available;
   $("#happy-save").disabled = !available || stale || !offline || eventLoading;
   $("#happy-reload").disabled = !current || eventLoading;
   $("#happy-plan").disabled = !eventData?.happy_hour_plans?.length;
   $("#happy-save-status").textContent = !state.api_features?.includes("happy-hour-editor")
     ? "This editor needs the updated dashboard backend. Stop the game, use Close panel server, then relaunch OpenRivals."
-    : !current ? "Refresh the calendar and choose a Happy Hour plan."
+    : !current ? "Refresh Happy Hour and choose a nation / server plan."
     : !current.editable ? current.reason
     : stale ? "This plan changed. Reload the saved plan before saving."
     : !offline ? "You can prepare edits now. Exit clients and stop servers / hosting before saving; start servers afterwards to apply."
     : happyDirty ? "Unsaved changes. Saving updates only this plan and records its previous rules."
-    : "Review the percentages and weekly schedule. Nothing changes until Save Happy Hour plan.";
+    : current.rules.length ? `Review ${current.name}. Nothing changes until Save Happy Hour plan.`
+    : `${current.name} has no saved weekly windows. Other plans are independent.`;
+  renderHappyActivity();
+}
+
+function renderHappyActivity() {
+  if (!eventData) return;
+  const active = eventData.active.filter(entry => entry.kind === "happy_hour");
+  $("#happy-active-count").textContent = `${active.length} matching now`;
+  const runtime = state.servers.state === "running"
+    ? "Game servers are running; native nation and level eligibility still applies. This is schedule-based, not live bonus telemetry."
+    : "Game servers are not running; matching windows are not currently applying bonuses in gameplay.";
+  $("#happy-active-status").textContent = `As of ${eventDateText(eventData.now)} / host local time. Saved schedules only, not unsaved edits. ${runtime}`;
+  renderEventTimeline("#happy-active", active, "No Happy Hour windows are active at this host-local time.");
 }
 
 function chooseHappyPlan(key, discard = true) {
@@ -224,13 +249,31 @@ function chooseHappyPlan(key, discard = true) {
   }
   const plan = eventData?.happy_hour_plans?.find(entry => entry.key === key);
   happyPlan = plan ? structuredClone(plan) : undefined;
+  if (happyPlan) $("#happy-plan").value = happyPlan.key;
   happyWorld = state.selected_world;
   happyDirty = false;
   renderHappyEditor();
+  return true;
 }
 
 function renderHappyPlans() {
   const plans = eventData.happy_hour_plans ?? [];
+  $("#happy-plans-overview").replaceChildren();
+  const total = plans.reduce((count, plan) => count + plan.rules.length, 0);
+  $("#happy-plans-status").textContent = `${total} saved weekly window(s) across ${plans.length} plan(s). Removing windows from one plan leaves the others unchanged.`;
+  for (const plan of plans) {
+    const row = node("tr");
+    const action = node("td");
+    const edit = node("button", "secondary", `Edit ${plan.name}`);
+    edit.type = "button";
+    edit.onclick = () => {
+      if (chooseHappyPlan(plan.key)) $("#happy-form").scrollIntoView({block: "start"});
+    };
+    action.append(edit);
+    row.append(node("td", "", plan.name),
+      node("td", "", plan.rules.length ? `${plan.rules.length} saved window(s)` : "No weekly bonuses / 0 windows"), action);
+    $("#happy-plans-overview").append(row);
+  }
   $("#happy-plan").replaceChildren(...plans.map(plan => new Option(plan.name, plan.key)));
   if (!happyPlan || happyWorld !== state.selected_world) {
     chooseHappyPlan((plans.find(plan => plan.key.endsWith(":255")) ?? plans[0])?.key, false);
@@ -263,6 +306,7 @@ function renderHappyEditor() {
   $("#happy-rule-count").textContent = `${rules.length} weekly window(s)`;
   $("#happy-add-rule").disabled = rules.length >= 128;
   $("#happy-copy-bonuses").disabled = !rules.length;
+  $("#happy-disable").disabled = !rules.length;
   const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   for (const [index, rule] of rules.entries()) {
     const card = node("article", "happy-rule");
@@ -310,7 +354,8 @@ function renderHappyEditor() {
     card.append(primary, preview, advanced);
     $("#happy-rules").append(card);
   }
-  if (!rules.length) $("#happy-rules").append(node("p", "hint", "No weekly windows: this plan grants no recurring bonuses."));
+  if (!rules.length) $("#happy-rules").append(node("p", "hint",
+    `${happyPlan?.name ?? "Selected plan"}: no windows in this editor. ${happyDirty ? "Save to remove this plan's saved weekly bonuses." : "This plan has no recurring weekly bonuses."} Other plans are separate.`));
   renderHappyPeriod();
   renderHappyControls();
 }
@@ -347,6 +392,12 @@ $("#happy-copy-bonuses").onclick = () => {
   markHappyDirty();
   renderHappyEditor();
 };
+$("#happy-disable").onclick = () => {
+  if (!happyPlan || !happyPlan.rules.length) return;
+  happyPlan.rules = [];
+  markHappyDirty();
+  renderHappyEditor();
+};
 $("#happy-form").onsubmit = event => {
   event.preventDefault();
   if (!happyPlan || $("#happy-save").disabled) return;
@@ -356,9 +407,9 @@ $("#happy-form").onsubmit = event => {
   perform(async () => {
     const result = await request("/api/events/happy-hour", data);
     happyDirty = false;
-    happyPlan = undefined;
     notify(result.message);
     await loadEvents();
+    chooseHappyPlan(data.key, false);
   });
 };
 
@@ -373,7 +424,8 @@ function renderEventTimeline(selector, entries, emptyText) {
     date.append(node("strong", "", value.slice(8, 10)), node("span", "", months[Number(value.slice(5, 7)) - 1]),
       node("span", "", value.slice(0, 4)));
     const body = node("div");
-    body.append(node("h3", "", eventName(entry.name)), node("p", "", entry.detail));
+    const detail = entry.kind === "happy_hour" ? entry.detail.replace(/ \/ native rule #\d+$/, "") : entry.detail;
+    body.append(node("h3", "", eventName(entry.name)), node("p", "", detail));
     const period = node("p");
     const start = node("time", "", eventDateText(entry.starts_at));
     const end = node("time", "", eventDateText(entry.ends_at));
@@ -416,15 +468,15 @@ function setEventDuration(hours) {
 function renderEventCatalogue() {
   if (!eventData) return;
   const query = $("#event-search").value.trim().toLowerCase();
-  const kind = $("#event-kind").value, filter = $("#event-filter").value;
-  const entries = eventData.catalogue.filter((entry) => entry.kind !== "reward" && (!kind || entry.kind === kind)
-    && (!filter || entry.status === filter)
+  const filter = $("#event-filter").value;
+  const catalogue = eventData.catalogue.filter(entry => !["reward", "happy_hour"].includes(entry.kind));
+  const entries = catalogue.filter((entry) => (!filter || entry.status === filter)
     && `${eventName(entry.name)} ${entry.detail} ${entry.key}`.toLowerCase().includes(query));
   const pages = Math.max(1, Math.ceil(entries.length / 12));
   eventPage = Math.min(eventPage, pages - 1);
-  $("#event-results").textContent = `${entries.length} matching events / ${eventData.catalogue.length} native templates`;
+  $("#event-results").textContent = `${entries.length} matching events / ${catalogue.length} native templates`;
   $("#event-catalogue").replaceChildren();
-  const types = {monster: "MONSTER EVENT", reward: "ITEM REWARD", happy_hour: "HAPPY HOUR"};
+  const types = {monster: "MONSTER EVENT", reward: "ITEM REWARD"};
   const statuses = {active: "IN WINDOW", upcoming: "SCHEDULED", expired: "EXPIRED", reference: "REFERENCE"};
   for (const entry of entries.slice(eventPage * 12, (eventPage + 1) * 12)) {
     const card = node("article", `card event-template ${entry.editable ? "" : "reference"} ${entry.key === eventSelection?.key ? "selected" : ""}`);
@@ -445,29 +497,12 @@ function renderEventCatalogue() {
 
 function renderEventCalendar() {
   $("#event-clock").textContent = eventDateText(eventData.now);
-  $("#event-active-count").textContent = eventData.active.length;
-  $("#event-upcoming-count").textContent = eventData.upcoming.length;
-  $("#event-happy-count").textContent = eventData.happy_hours.length;
-  renderEventTimeline("#event-active", eventData.active, "No supported native events are in their configured window right now.");
-  renderEventTimeline("#event-upcoming", eventData.upcoming, "Nothing starts in the next 30 days. Choose an event below to plan one.");
-  $("#event-happy-hours").replaceChildren();
-  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  const bonus = (value) => `+${amount(value * 100)}%`;
-  for (const entry of eventData.happy_hours) {
-    const row = node("tr");
-    const values = [`${days[entry.weekday]} / ${entry.starts_at.slice(0, 5)} - ${entry.ends_at.slice(0, 5)}`,
-      entry.nation, `${entry.min_level}-${entry.max_level}`, `${bonus(entry.xp)} (${amount(1 + entry.xp)}x base)`,
-      `${bonus(entry.drops)} / rare ${bonus(entry.rare_drops)}`, `${bonus(entry.spi)} / ${bonus(entry.war_points)}`];
-    row.append(...values.map((value) => node("td", "", value)));
-    $("#event-happy-hours").append(row);
-  }
-  if (!eventData.happy_hours.length) {
-    const cell = node("td", "", "No native weekly Happy Hour rules are configured.");
-    cell.colSpan = 6;
-    const row = node("tr");
-    row.append(cell);
-    $("#event-happy-hours").append(row);
-  }
+  const active = eventData.active.filter(entry => entry.kind !== "happy_hour");
+  const upcoming = eventData.upcoming.filter(entry => entry.kind !== "happy_hour");
+  $("#event-active-count").textContent = active.length;
+  $("#event-upcoming-count").textContent = upcoming.length;
+  renderEventTimeline("#event-active", active, "No supported native events are in their configured window right now.");
+  renderEventTimeline("#event-upcoming", upcoming, "Nothing starts in the next 30 days. Choose an event below to plan one.");
   renderEventCatalogue();
   renderRewardCatalogue();
   renderHappyPlans();
@@ -588,44 +623,50 @@ async function loadEvents() {
   const world = state.worlds.find((entry) => entry.id === state.selected_world);
   if (world?.kind !== "local" || !state.game.ready || !state.api_features?.includes("event-calendar")) {
     clearEventCalendar();
-    $("#event-status").textContent = "Event schedules require the local world and an updated, prepared dashboard backend.";
+    setEventStatus("Event schedules require the local world and an updated, prepared dashboard backend.");
     renderEventControls();
     return;
   }
   eventLoading = true;
   renderEventControls();
-  $("#event-status").textContent = "Reading native schedules...";
+  setEventStatus("Reading native schedules...");
   try {
     const data = await request("/api/events");
     if (state.selected_world !== world.id) return;
     eventData = data;
     renderEventCalendar();
-    $("#event-status").textContent = `Host-local dates / calendar through ${eventDateText(data.through)}. Configured availability, not proof of live delivery. Servers must start with these settings; native eligibility still applies.`;
+    setEventStatus(`Host-local dates / calendar through ${eventDateText(data.through)}. Configured availability, not proof of live delivery. Servers must start with these settings; native eligibility still applies.`);
   } catch (error) {
     clearEventCalendar();
-    $("#event-status").textContent = `Calendar unavailable: ${error.message}`;
+    setEventStatus(`Schedules unavailable: ${error.message}`);
   } finally {
     eventLoading = false;
     renderEventControls();
     clearTimeout(eventTimer);
-    if (location.hash === "#events") eventTimer = setTimeout(loadEvents, 60000);
+    if (["#events", "#happy-hour"].includes(location.hash)) eventTimer = setTimeout(loadEvents, 60000);
   }
 }
 
 function clearEventCalendar() {
   eventData = undefined;
   eventSelection = undefined;
+  $("#happy-plans-overview").replaceChildren();
+  $("#happy-plans-status").textContent = "Saved plans are not loaded.";
+  $("#happy-active-count").textContent = "UNAVAILABLE";
+  $("#happy-active-status").textContent = "Current Happy Hours could not be determined. Refresh the schedules to try again.";
+  $("#happy-active").replaceChildren();
   $("#event-clock").textContent = "Not loaded";
   $("#event-selected-name").textContent = "Choose an event";
   $("#event-selected-detail").textContent = "Select a catalogue card to review its rules and set an activation period.";
   $("#event-current-period").hidden = true;
   $("#event-results").textContent = "";
-  for (const id of ["event-active-count", "event-upcoming-count", "event-happy-count"]) $(`#${id}`).textContent = "--";
-  for (const id of ["event-active", "event-upcoming", "event-happy-hours", "event-catalogue", "reward-list"]) $(`#${id}`).replaceChildren();
+  for (const id of ["event-active-count", "event-upcoming-count"]) $(`#${id}`).textContent = "--";
+  for (const id of ["event-active", "event-upcoming", "event-catalogue", "reward-list"]) $(`#${id}`).replaceChildren();
 }
 
 $("#refresh-events").onclick = loadEvents;
-for (const selector of ["#event-search", "#event-kind", "#event-filter"]) {
+$("#refresh-happy").onclick = loadEvents;
+for (const selector of ["#event-search", "#event-filter"]) {
   $(selector).addEventListener("input", () => { eventPage = 0; renderEventCatalogue(); });
 }
 $("#event-previous").onclick = () => { eventPage--; renderEventCatalogue(); };
@@ -880,7 +921,7 @@ function render(liveOnly = false) {
   }
   const servers = state.servers;
   renderEventControls();
-  if (location.hash === "#events" && !eventData && !eventLoading && !eventTimer) loadEvents();
+  if (["#events", "#happy-hour"].includes(location.hash) && !eventData && !eventLoading && !eventTimer) loadEvents();
   const npc = servers.npc;
   const populationMaximum = state.npc_limits?.population ?? 2;
   $("#npc-update-status").hidden = populationMaximum >= 50;

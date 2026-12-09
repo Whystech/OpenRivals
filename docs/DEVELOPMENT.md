@@ -13,14 +13,14 @@ paired multiplayer uses cryptography for its local TLS identity.
 
 ## Windows download
 
-The **private v0.2.3 full release** includes the exact deployed client assets,
+The **private v0.2.5 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.2.3.exe` and **every**
-   `OpenRivals-0.2.3-runtime.partNNN` asset from the private release into the
+1. Download `OpenRivals-Setup-0.2.5.exe` and **every**
+   `OpenRivals-0.2.5-runtime.partNNN` asset from the private release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -76,7 +76,8 @@ non-template tables and backup checksums are verified before export.
 upstream revision, native modifications and deployed server hashes. To recreate
 the native tree, check out that upstream revision, apply the patch with
 `git apply`, and copy `native\added` over it. The snapshot also preserves the
-undeployed client Alt-handling candidate; the bundle uses the original client.
+undeployed client Alt-handling candidate; the bundle uses the rebuilt
+membership-tooltip client, without that Alt-handling candidate.
 Do not rebuild over a changed snapshot without preserving its prior version.
 
 Full assets and checksums are generated under `dist\full`. Source-mode extraction
@@ -134,6 +135,48 @@ python -m unittest tests.test_transformation_cards tests.test_client tests.test_
 Set `OPENRIVALS_TEST_SQL=1` to include catalogue migration integration tests on
 the dedicated local database. Their catalogue edits are transactionally rolled
 back and do not create or modify pilots or inventory.
+
+## Membership item text and native tooltips
+
+A deployed client rebuild must also match
+`runtime/Server46/map/Res-EXE/Engine.atm`, which FieldServer hashes into memory
+at startup. Server preflight now backs up and atomically synchronizes this
+reference from the installed client before starting native processes. The
+local launcher rejects a mismatched pair before authentication with a restart
+instruction; remote joining does not compare against an unrelated local server.
+Restart the dashboard after updating Python source, then restart game servers.
+Do not disable resource checks to accommodate a client rebuild. A stale
+reference causes `ERR_MAP_CHECKSUM_NOT_MATCHED` and can leave the client waiting
+for server information even though character login initially succeeded.
+
+Membership cards (`Kind=20`, premium attribute `131072`) overload their eight
+`DestParameter` / `ParameterValue` pairs: these are **reward quantity / item ID**,
+not the attack/defense/fuel effects normally associated with parameters 1/2/3.
+The native client now routes only these cards through
+`Common/OpenRivalsMembershipTooltip.h`, showing their duration in days and
+`Includes: N x <reward name>`. Ordinary item/CPU/weapon effects use the existing
+renderer. Missing or invalid reward metadata is shown explicitly.
+
+`MembershipItems.initialize()` corrects known imported names and bundle
+descriptions, including the 60-day bundles (2 sets, not 3) and 90-day bundles
+(3 sets, not 5). It only replaces recognized imported text with matching native
+metadata, preserves custom text, rejects required updates while accounts are
+connected, and never changes activation duration, flags, rewards or owned items.
+Client/server cache preparation synchronizes only these membership names and
+descriptions from SQL, using the existing atomic replacement and content-addressed
+backups; all gameplay bytes and other cache sections remain intact.
+
+Build the x86 client with `ProjectAtum.sln /t:ProjectAtum
+/p:Configuration=R_Evo /p:Platform=x86`. For the deployed membership-only engine,
+use the upstream `ShuttleChild.cpp` during compilation: the separate Alt-steering
+candidate remains in the source snapshot but is intentionally not deployed.
+Restore that source afterwards. Native provenance records the deployed client
+SHA256. Never replace a running engine or update item caches during gameplay.
+Previously published release assets are not modified by these source changes.
+
+Focused checks: `python -m unittest tests.test_transformation_cards.TransformationCardTests`
+and the opt-in `tests.test_membership_items` SQL fixtures; compile/run
+`tests\native_membership_tooltip_test.cpp` with the x86 Visual Studio environment.
 
 ## Repeatable release launcher
 
@@ -682,14 +725,34 @@ name resolution does not retarget a spawn to a different monster ID.
 Happy Hour activation edits the overall `DayOfWeek=7` period, not the otherwise
 ignored years on weekday rows. Calendar occurrences use the weekday/time,
 period limits, native first-match priority and level/nation descriptions.
-The Happy Hour editor exposes percentage bonuses, weekly days/time windows,
+The dedicated **Happy Hour** sidebar page exposes percentage bonuses, weekly days/time windows,
 level ranges and the finite overall period for each nation/server plan.
 Entering **25** means **+25%** (native `0.25`, 1.25x base XP), not native `25`.
 The imported +2,500% and periods extending to 2050 are real source settings;
 they are not changed automatically. All-nation and nation plans can stack
 when the pilot meets their level limits. Each plan is edited independently.
-Add/remove weekly windows to control frequency, or remove all weekly windows
-to disable that plan. Windows must stay within one day and may not overlap
+Add/remove weekly windows to control frequency, or choose **Disable this plan**
+to clear its draft windows. Save explicitly to commit the disabled plan.
+The editor is always visible; the Events page links to it, and the saved
+per-plan overview distinguishes saved counts from the selected draft. **All
+nations** is an independent bonus plan, not a master switch for the other
+nations. Edit actions in the overview select a plan's single window editor;
+there is no duplicate read-only weekly-rules table. Saving keeps the edited
+plan selected. Happy Hour is managed only on its dedicated page: the Events
+page omits Happy Hour period cards, occurrences and counts, preventing a second
+activation editor from presenting an empty plan as "in window." The shared
+calendar API retains its native Happy Hour data for compatibility.
+The Happy Hour page has a **Currently active Happy Hours** read-only section
+using only saved calendar occurrences active at the host-local snapshot time,
+including their nation/level eligibility and exact start/end times. It excludes
+future windows and empty plans, and is independent of the selected editor or
+unsaved drafts. It refreshes with the shared one-minute schedule refresh and
+the manual Refresh button. Runtime status distinguishes matching schedules
+from stopped servers; this is not live native bonus telemetry. Failed reads
+clear the list and show unavailable rather than incorrectly reporting none.
+Both pages share refresh/error
+handling and preserve Happy Hour drafts while navigating between them.
+All hours use the host PC's local time. Windows must stay within one day and may not overlap
 within a plan; split overnight schedules into two days. The native runtime
 supports weekly recurrence inside the overall dates, not arbitrary monthly rules.
 The authenticated `POST /api/events/happy-hour` saves the full selected plan

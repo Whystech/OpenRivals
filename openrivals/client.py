@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .prepare_runtime import SERVER, RuntimeSetupError, check_system
+from .prepare_runtime import SERVER, RuntimeSetupError, check_system, verify_client_engine_reference
 from .database import DatabaseError
 from .display import apply_borderless, desktop_size
 from .storage import DISPLAY_DEFAULTS, ROOT, display_settings
@@ -246,6 +246,8 @@ class GameClient:
         try:
             borderless = display["mode"] == "borderless"
             size = desktop_size() if borderless else tuple(map(int, display["resolution"].split("x")))
+            if not self.remote_identity:
+                verify_client_engine_reference(CLIENT, SERVER)
             identity = self.remote_identity or self.database.login_identity(profile_id)
             TransformationCards(self.database).prepare_client(CLIENT)
             with self.authenticate(identity) as arguments:

@@ -17,8 +17,8 @@ from .database import Database
 from .market import Market
 from .mission_credits import MissionCredits
 from .destruction_auction import DestructionAuction
-from .prepare_runtime import PRIVATE, SERVER, RuntimeSetupError, check_system
-from .storage import NPC_DEFAULTS, npc_settings
+from .prepare_runtime import PRIVATE, SERVER, RuntimeSetupError, check_system, sync_client_engine_reference
+from .storage import NPC_DEFAULTS, ROOT, npc_settings
 from .transformation_cards import TransformationCards
 
 
@@ -433,6 +433,7 @@ class GameServers:
         market = Market(Database())
         market.initialize()
         TransformationCards().prepare_server(SERVER)
+        sync_client_engine_reference(ROOT / "runtime" / "ACEonline46", SERVER)
         auction = DestructionAuction()
         if b"OPENRIVALS_AUCTION_ENABLED" not in (SERVER / "Bin" / "FieldServer.exe").read_bytes():
             raise RuntimeSetupError("Destruction-auction controls require the updated native FieldServer.")

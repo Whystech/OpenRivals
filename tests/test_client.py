@@ -122,6 +122,7 @@ class ClientTests(unittest.TestCase):
 class ManagedClientTests(unittest.TestCase):
     def setUp(self):
         self.cards = self.enterContext(patch("openrivals.client.TransformationCards"))
+        self.engine_reference = self.enterContext(patch("openrivals.client.verify_client_engine_reference"))
         self.enterContext(patch(
             "openrivals.client.subprocess.run",
             return_value=subprocess.CompletedProcess([], 0, "INFO: No tasks are running.\n", ""),
@@ -165,6 +166,17 @@ class ManagedClientTests(unittest.TestCase):
         self.assertIn("Invalid card cache", self.client.snapshot()["message"])
         self.spawn.assert_not_called()
 
+    def test_mismatched_engine_reference_prevents_authentication_and_launch(self):
+        self.engine_reference.side_effect = RuntimeSetupError("Restart local servers to match the rebuilt client")
+        self.client.authenticate = Mock()
+        with self.assertLogs("openrivals", "ERROR"):
+            self.client.launch("a" * 32)
+            self.client.worker.join(timeout=3)
+        self.assertEqual(self.client.snapshot()["state"], "failed")
+        self.assertIn("Restart local servers", self.client.snapshot()["message"])
+        self.client.authenticate.assert_not_called()
+        self.spawn.assert_not_called()
+
     def test_immediate_native_exit_is_a_failure_even_with_zero_exit_code(self):
         self.process.wait.side_effect = None
         self.process.wait.return_value = 0
@@ -186,6 +198,7 @@ class ManagedClientTests(unittest.TestCase):
         self.assertEqual(self.client.snapshot()["state"], "running")
         authenticate.assert_called_once_with(remote)
         self.database.login_identity.assert_not_called()
+        self.engine_reference.assert_not_called()
 
     def test_selected_resolution_reaches_native_launch_without_changing_authentication_or_other_flags(self):
         display = {"resolution": "1920x1080", "mode": "windowed"}

@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 
 from .database import Database, DatabaseError
+from .membership_items import MembershipItems
 from .prepare_runtime import PRIVATE
 
 
@@ -18,7 +19,7 @@ CARD_ID_OFFSET = 10000000
 ITEM_SIZE = 576
 
 
-def expand_item_cache(data, cards):
+def expand_item_cache(data, cards, item_texts=()):
     if len(data) < 8:
         raise DatabaseError("The client item cache is truncated.")
     kind, count = struct.unpack_from("<ii", data)
@@ -69,6 +70,25 @@ def expand_item_cache(data, cards):
         ):
             raise DatabaseError("A client-cache item conflicts with a generated monster-card ID.")
         records[number] = bytes(record)
+    seen_texts = set()
+    for item in item_texts:
+        number = item["ItemNum"]
+        record = records.get(number)
+        if (type(number) is not int or number in seen_texts or record is None
+                or record[4] != 20 or not struct.unpack_from("<Q", record, 224)[0] & 131072):
+            raise DatabaseError("The client membership-text item is missing, duplicated or incompatible.")
+        seen_texts.add(number)
+        try:
+            name = item["ItemName"].encode("cp1252")
+            description = (item["Description"] or "").encode("cp1252")
+        except UnicodeEncodeError as error:
+            raise DatabaseError("Membership text cannot be represented by this client.") from error
+        if not name or len(name) > 39 or len(description) > 299 or b"\0" in name + description:
+            raise DatabaseError("Membership text exceeds the native limit or contains null bytes.")
+        updated = bytearray(record)
+        updated[5:45] = name.ljust(40, b"\0")
+        updated[248:548] = description.ljust(300, b"\0")
+        records[number] = bytes(updated)
     return (struct.pack("<ii", 0, len(records))
             + b"".join(records.values()) + data[end:])
 
@@ -109,15 +129,15 @@ class TransformationCards:
                     original = archive.read("Res-Tex/omi.tex")
             except (KeyError, zipfile.BadZipFile) as error:
                 raise DatabaseError("The bundled client item cache is missing or invalid.") from error
-        self._write_cache(path, original, self._cards(), backups)
+        self._write_cache(path, original, self._cards(), backups, MembershipItems(self.database).texts())
 
     def prepare_server(self, server, *, backups=PRIVATE / "backups"):
         path = server / "map" / "Res-Tex" / "omi.tex"
-        self._write_cache(path, path.read_bytes(), self._cards(), backups)
+        self._write_cache(path, path.read_bytes(), self._cards(), backups, MembershipItems(self.database).texts())
 
     @staticmethod
-    def _write_cache(path, original, cards, backups):
-        updated = expand_item_cache(original, cards)
+    def _write_cache(path, original, cards, backups, item_texts=()):
+        updated = expand_item_cache(original, cards, item_texts)
         if updated == original:
             return
         digest = hashlib.sha256(original).hexdigest()

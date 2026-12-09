@@ -9,7 +9,10 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from openrivals.prepare_runtime import RuntimeSetupError, configure, configure_field, credential_key
+from openrivals.prepare_runtime import (
+    RuntimeSetupError, configure, configure_field, credential_key,
+    sync_client_engine_reference, verify_client_engine_reference,
+)
 from openrivals.servers import DetectedProcess, GameServers, SERVERS, StartupLog, apply_pending_field_update, detect_native_processes
 
 
@@ -73,6 +76,51 @@ class NativeUpdateTests(unittest.TestCase):
                     self.assertEqual((server / "Bin" / f"{name}.exe").read_bytes(), image)
                 self.assertEqual(len(list((root / "private" / "backups").iterdir())), 2)
                 self.assertEqual(list((server / "Updates").iterdir()), [])
+
+
+class ClientEngineReferenceTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.client, self.server, self.backups = root / "client", root / "server", root / "backups"
+        self.client.mkdir()
+        self.reference = self.server / "map" / "Res-EXE" / "Engine.atm"
+        self.reference.parent.mkdir(parents=True)
+        self.engine = self.client / "Engine.atm"
+        self.engine.write_bytes(b"MZ rebuilt client")
+        self.reference.write_bytes(b"MZ original client")
+
+    def sync(self):
+        sync_client_engine_reference(self.client, self.server, backups=self.backups)
+
+    def test_mismatch_is_rejected_then_synchronized_with_backup_and_idempotence(self):
+        with self.assertRaisesRegex(RuntimeSetupError, "restart the local game servers"):
+            verify_client_engine_reference(self.client, self.server)
+        self.sync()
+        self.assertEqual(self.reference.read_bytes(), self.engine.read_bytes())
+        self.assertEqual(next(self.backups.iterdir()).read_bytes(), b"MZ original client")
+        verify_client_engine_reference(self.client, self.server)
+        with patch("openrivals.prepare_runtime.os.replace") as replace:
+            self.sync()
+        replace.assert_not_called()
+        self.assertEqual(len(list(self.backups.iterdir())), 1)
+
+    def test_failed_replace_and_conflicting_backup_preserve_reference(self):
+        with patch("openrivals.prepare_runtime.os.replace", side_effect=OSError("locked")):
+            with self.assertRaisesRegex(OSError, "locked"):
+                self.sync()
+        self.assertEqual(self.reference.read_bytes(), b"MZ original client")
+        self.assertEqual(list(self.reference.parent.glob("*.update")), [])
+        next(self.backups.iterdir()).write_bytes(b"conflicting backup")
+        with self.assertRaisesRegex(RuntimeSetupError, "backup does not match"):
+            self.sync()
+        self.assertEqual(self.reference.read_bytes(), b"MZ original client")
+
+    def test_invalid_installed_client_never_replaces_reference(self):
+        self.engine.write_bytes(b"invalid executable")
+        with self.assertRaisesRegex(RuntimeSetupError, "Windows executable"):
+            self.sync()
+        self.assertEqual(self.reference.read_bytes(), b"MZ original client")
+        self.assertFalse(self.backups.exists())
 
 
 class Process:

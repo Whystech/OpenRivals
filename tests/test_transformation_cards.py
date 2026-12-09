@@ -86,7 +86,9 @@ class TransformationCardTests(unittest.TestCase):
         with self.assertRaisesRegex(DatabaseError, "conflicts"):
             expand_item_cache(bytes(conflicting), [card])
 
-    def test_file_update_is_backed_up_atomic_and_supports_archived_client_cache(self):
+    @patch("openrivals.transformation_cards.MembershipItems")
+    def test_file_update_is_backed_up_atomic_and_supports_archived_client_cache(self, membership):
+        membership.return_value.texts.return_value = []
         original = cache_fixture()
         database = Mock()
         database.query.return_value = [[card_fixture()]]
@@ -116,6 +118,31 @@ class TransformationCardTests(unittest.TestCase):
                     cards.prepare_client(client, backups=backups)
             self.assertEqual(path.read_bytes(), previous)
             self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
+    def test_membership_text_changes_preserve_every_gameplay_byte_and_other_sections(self):
+        original = cache_fixture()
+        record = bytearray(original[584:1160])
+        struct.pack_into("<iB", record, 0, 7001530, 20)
+        struct.pack_into("<Q", record, 224, 131072)
+        original = original[:584] + record + original[1160:]
+        text = {"ItemNum": 7001530, "ItemName": "60-Day Membership + Power Level",
+                "Description": "60-day membership. Includes 2 x Power Levelling Set."}
+        updated = expand_item_cache(original, [], [text])
+        self.assertEqual(updated[:589], original[:589])
+        self.assertEqual(updated[629:832], original[629:832])
+        self.assertEqual(updated[1132:], original[1132:])
+        self.assertEqual(updated[589:629].split(b"\0")[0].decode(), text["ItemName"])
+        self.assertEqual(updated[832:1132].split(b"\0")[0].decode(), text["Description"])
+        self.assertEqual(expand_item_cache(updated, [], [text]), updated)
+        for invalid in ({**text, "ItemName": "x" * 40}, {**text, "Description": "x" * 300},
+                        {**text, "ItemNum": 999}, {**text, "ItemName": "Bad\0name"},
+                        {**text, "Description": "\u2603"}):
+            with self.subTest(invalid=invalid), self.assertRaises(DatabaseError):
+                expand_item_cache(original, [], [invalid])
+        with self.assertRaisesRegex(DatabaseError, "duplicated"):
+            expand_item_cache(original, [], [text, text])
+        with self.assertRaisesRegex(DatabaseError, "incompatible"):
+            expand_item_cache(cache_fixture(), [], [{**text, "ItemNum": 7000022}])
 
 
 @unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in dedicated local SQL tests")

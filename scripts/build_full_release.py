@@ -74,11 +74,18 @@ def native_snapshot(destination=None):
         raise ValueError("The matching native source modifications are incomplete.")
     binaries = {name: digest(ROOT / "runtime" / "Server46" / "Bin" / f"{name}.exe")
                 for name in ("PreServer", "LogServer", "IMServer", "FieldServer", "NPCServer")}
+    engine = ROOT / "runtime" / "ACEonline46" / "Engine.atm"
+    membership_client = b"Membership: %d days" in engine.read_bytes()
     metadata = {
         "format": 1, "upstream": "https://github.com/234523413432634/ACE46.git", "base_commit": base,
         "files": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(generated.items())},
         "deployed_servers": binaries,
-        "client": "The original deployed client is unchanged; the patch also preserves the undeployed Alt-handling candidate.",
+        "deployed_client_sha256": digest(engine),
+        "client": ("The deployed x86 client includes membership-aware tooltips. To reproduce it, restore "
+                   "Client/DataRenderLib/main/ShuttleChild.cpp from base_commit before building; the patch "
+                   "also preserves the separate, undeployed Alt-handling candidate."
+                   if membership_client else
+                   "The original deployed client is unchanged; the patch also preserves the undeployed Alt-handling candidate."),
         "restore": "Check out base_commit, apply changes.patch using git apply, then copy added/ over the source tree.",
     }
     generated["snapshot.json"] = (json.dumps(metadata, indent=2) + "\n").encode("utf-8")

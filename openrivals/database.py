@@ -88,6 +88,7 @@ class Database:
     def initialize(self):
         from .destruction_auction import DestructionAuction
         from .mission_credits import MissionCredits
+        from .membership_items import MembershipItems
         from .transformation_cards import TransformationCards
 
         if not self.status()["ready"]:
@@ -109,6 +110,7 @@ class Database:
         MissionCredits(self).initialize()
         DestructionAuction(self).initialize()
         TransformationCards(self).initialize()
+        MembershipItems(self).initialize()
 
     def characters(self):
         rows = self.query(

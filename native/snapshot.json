@@ -4,6 +4,7 @@
   "base_commit": "a7873914a30c04009b7361c74f4a7297ac7f63f8",
   "files": {
     "added/Common/OpenRivalsMapMonitor.h": "bc6690f6dbc523cb067680b3ec9a51dc2d2720ce7a1622777490a1463bcc9701",
+    "added/Common/OpenRivalsMembershipTooltip.h": "6312d07b24ab31d7fbd99942a8b09d528f1e7e1ad48a54c594ee5717f864ab84",
     "added/Common/OpenRivalsNativeSave.h": "97e427e29cd3393e58be75770a86cdbfbad1e1bdd69c1e3785262a15d6db563d",
     "added/Common/OpenRivalsNativeSaveODBC.h": "eb91f4dfa4edec88555ebd6473ba6e5b9f6cfd441f7d743a4da3c44cd3363e0b",
     "added/Common/OpenRivalsNpcRates.h": "d8a2afb056046b93955082574bc0184447e095396dc425883b6d635bc71a68ce",
@@ -12,7 +13,7 @@
     "added/Server/GameServer/FieldServer/Main/OpenRivalsNativeSaveDB.inl": "5a576e8207421f83560828e19ca4dc40b93976dce56f697a57f4c4ca6fcaa249",
     "added/Server/GameServer/FieldServer/Main/OpenRivalsNativeSaveMonitor.inl": "467ea594709a62fb4135db281a8720cda5e537cdcf79e7dfde1b57366fe89219",
     "added/Server/GameServer/FieldServer/Main/OpenRivalsNativeSaveOperation.h": "a81c82fca5aa6e6ec8c4411cfddac80c019bfeb18b952d177e84182affbe7ed6",
-    "changes.patch": "80f2b5e71eae7ba9640371342196160ea5e7ff4d604eba8b2afd0400ec77bd28"
+    "changes.patch": "30eda013ae67f1f0eac3a02f5cfe92ed7b6fd0b1d183bf0903b0580e51bda5d7"
   },
   "deployed_servers": {
     "PreServer": "f5ec093b9519c21b71528f1dd8823d9fa52a37525874db5b9cddc30a04578ed9",
@@ -21,6 +22,7 @@
     "FieldServer": "4e4a3334017f677136e0b142e0671f7ffe5601eb1d066cff4d3d381b22caa9b8",
     "NPCServer": "71ce9291f8e0d1fa04fefa87878eb031030683490c5680d0744983e510f70d8b"
   },
-  "client": "The original deployed client is unchanged; the patch also preserves the undeployed Alt-handling candidate.",
+  "deployed_client_sha256": "2cc98dbd32a5aa4c07befdfae4c16fb87475f41e9a6f98a6bab6bd75d0dd7173",
+  "client": "The deployed x86 client includes membership-aware tooltips. To reproduce it, restore Client/DataRenderLib/main/ShuttleChild.cpp from base_commit before building; the patch also preserves the separate, undeployed Alt-handling candidate.",
   "restore": "Check out base_commit, apply changes.patch using git apply, then copy added/ over the source tree."
 }

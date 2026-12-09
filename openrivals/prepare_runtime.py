@@ -1,9 +1,12 @@
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import subprocess
+import tempfile
 
 from .database import Database, DatabaseError
 from .storage import ROOT
@@ -16,6 +19,44 @@ PRIVATE = ROOT / "data" / "private"
 
 class RuntimeSetupError(RuntimeError):
     pass
+
+
+def verify_client_engine_reference(client, server):
+    image = (client / "Engine.atm").read_bytes()
+    if not image.startswith(b"MZ"):
+        raise RuntimeSetupError("The installed game client is not a valid Windows executable. Repair the installation.")
+    if image != (server / "map" / "Res-EXE" / "Engine.atm").read_bytes():
+        raise RuntimeSetupError(
+            "The game client differs from the server's executable checksum reference. "
+            "Exit the game and restart the local game servers before launching again."
+        )
+
+
+def sync_client_engine_reference(client, server, *, backups=PRIVATE / "backups"):
+    image = (client / "Engine.atm").read_bytes()
+    if not image.startswith(b"MZ"):
+        raise RuntimeSetupError("The installed game client is not a valid Windows executable. Repair the installation.")
+    target = server / "map" / "Res-EXE" / "Engine.atm"
+    original = target.read_bytes()
+    if original == image:
+        return
+    backups.mkdir(parents=True, exist_ok=True)
+    backup = backups / f"client-engine-reference-pre-{hashlib.sha256(original).hexdigest()}.atm"
+    if backup.exists():
+        if backup.read_bytes() != original:
+            raise RuntimeSetupError("The client executable-reference backup does not match; no reference was changed.")
+    else:
+        with backup.open("xb") as file:
+            file.write(original)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix="Engine-", suffix=".update", delete=False) as file:
+            temporary = Path(file.name)
+            file.write(image)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def check_system(client=False):
