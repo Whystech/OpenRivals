@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from openrivals.client import decode_packet, encode_packet
-from openrivals.map_monitor import HEADER, MONSTER, MapMonitor, MonitorConnection
+from openrivals.map_monitor import HEADER, MONSTER, ENTITY, MapMonitor, MonitorConnection
 from openrivals.prepare_runtime import RuntimeSetupError
 from openrivals.storage import ValidationError
 
@@ -45,6 +45,25 @@ class Socket:
 
 
 class MonitorWireTests(unittest.TestCase):
+    def test_detailed_snapshot_preserves_npc_health_and_multiple_pilots(self):
+        records = [(42, 0, 100, 200, 80, 100, b"PilotOne"),
+                   (43, 0, 120, 220, 95, 100, b"PilotTwo"),
+                   (10000, 123, 140, 240, 450, 900, b"")]
+        payload = struct.pack("<H", 0xA3F5) + HEADER.pack(7, 3003, 1, 10000, 8000, 3, 0, 3, 0, 100, 200)
+        payload += b"".join(ENTITY.pack(*record) for record in records)
+        connection = Socket([payload])
+        result = MonitorConnection(connection, KEY).snapshot(0, 0, 0, enhanced=True)
+        self.assertEqual([row["name"] for row in result["players"]], ["PilotOne", "PilotTwo"])
+        self.assertEqual(result["monsters"], [{"id": 10000, "kind": 123, "x": 140, "z": 240, "hp": 450, "max_hp": 900}])
+        self.assertEqual(connection.sent[-1], struct.pack("<HIHH", 0xA3F4, 0, 0, 0))
+        json.dumps(result, allow_nan=False)
+
+    def test_detailed_snapshot_rejects_nonfinite_health(self):
+        payload = struct.pack("<H", 0xA3F5) + HEADER.pack(7, 3003, 1, 10000, 8000, 1, 0, 1, 0, 100, 200)
+        payload += ENTITY.pack(10000, 123, 140, 240, math.nan, 900, b"")
+        with self.assertRaisesRegex(RuntimeSetupError, "health"):
+            MonitorConnection(Socket([payload]), KEY).snapshot(42, 0, 0, enhanced=True)
+
     def test_fragmented_packets_and_coalesced_handshake_produce_complete_snapshot(self):
         records = [(10000 + index, 123, float(index), 500.0) for index in range(205)]
         connection = Socket([chunk(records[:104], total=205), chunk(records[104:], total=205, offset=104)])

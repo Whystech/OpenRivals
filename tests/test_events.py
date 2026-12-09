@@ -4,9 +4,10 @@ import json
 import os
 import unittest
 from unittest.mock import Mock
+from xml.etree import ElementTree
 
 from openrivals.database import Database, DatabaseError
-from openrivals.events import EventCalendar, TABLES, calendar_snapshot, catalogue, stamp
+from openrivals.events import HAPPY_RATES, EventCalendar, TABLES, calendar_snapshot, catalogue, happy_hour_plans, stamp
 
 
 NOW = datetime(2026, 12, 8, 12)
@@ -26,10 +27,88 @@ def reward(identifier=1, **values):
 def happy(identifier=1, **values):
     return {"id": identifier, "weekday": 2, "scope": 4, "min_level": 11, "max_level": 116,
             "xp": 25, "spi": 0, "drops": 1, "rare_drops": 0, "war_points": 2,
-            "starts_at": "2013-01-01T10:00:00", "ends_at": "2033-01-01T14:00:00", **values}
+            "starts_at": "2013-01-01T10:00:00", "ends_at": "2033-01-01T14:00:00",
+            "server_group": 0, "native_revision": f"{identifier:064x}", "repair": 0.6, **values}
 
 
 class EventCalendarTests(unittest.TestCase):
+    def happy_payload(self):
+        rows = [happy(), happy(73, weekday=7)]
+        plan = happy_hour_plans(rows)[0]
+        payload = {key: deepcopy(plan[key]) for key in ("key", "revision", "starts_at", "ends_at", "rules")}
+        payload.update(starts_at=stamp(NOW), ends_at=stamp(NOW + timedelta(days=7)))
+        return rows, payload
+
+    def test_happy_plans_keep_server_scopes_separate_and_expose_percentages(self):
+        rows = [happy(), happy(73, weekday=7), happy(2, server_group=10061),
+                happy(74, server_group=10061, weekday=7)]
+        plans = happy_hour_plans(rows)
+        self.assertEqual([plan["key"] for plan in plans], ["happy_plan:0:4", "happy_plan:10061:4"])
+        self.assertEqual(plans[0]["rules"][0]["bonuses"]["xp"], 2500)
+        self.assertEqual(plans[0]["rules"][0]["bonuses"]["repair"], 60)
+        self.assertFalse(happy_hour_plans([happy()])[0]["editable"])
+        self.assertFalse(happy_hour_plans([happy(73, weekday=7), happy(74, weekday=7)])[0]["editable"])
+
+    def test_happy_save_converts_percentages_once_and_retains_native_ids(self):
+        rows, payload = self.happy_payload()
+        original = deepcopy(rows)
+        payload["rules"][0]["bonuses"]["xp"] = 25
+        payload["rules"][0]["bonuses"]["spi"] = 2.5
+        payload["rules"].append({**deepcopy(payload["rules"][0]), "id": None, "weekday": 6})
+        database = Mock()
+        database.query.side_effect = [[[], [], rows, [{"now": stamp(NOW)}]], []]
+        result = EventCalendar(database).configure_happy_hour(payload)
+        self.assertEqual(result["rules"], 2)
+        parameters = {entry["name"]: entry["value"] for entry in database.query.call_args.args[2]}
+        compiled = [row.attrib for row in ElementTree.fromstring(parameters["@rules"])]
+        self.assertEqual(compiled[0]["id"], "1")
+        self.assertEqual(compiled[1]["id"], "0")
+        self.assertEqual(float(compiled[0]["xp"]), 0.25)
+        self.assertEqual(float(compiled[0]["spi"]), 0.025)
+        self.assertEqual(float(compiled[0]["repair"]), 0.6)
+        self.assertEqual(parameters["@scope"], 4)
+        self.assertEqual(rows, original)
+
+    def test_happy_save_rejects_bad_rates_foreign_rules_stale_forms_and_overlap(self):
+        rows, valid = self.happy_payload()
+        database = Mock()
+        database.query.return_value = [[], [], rows, [{"now": stamp(NOW)}]]
+        invalid = []
+        for value in (True, -1, 10001, float("nan"), float("inf"), "25"):
+            payload = deepcopy(valid)
+            payload["rules"][0]["bonuses"]["xp"] = value
+            invalid.append(payload)
+        for changes in ({"id": 73}, {"id": 999}, {"weekday": 7}, {"min_level": -1},
+                        {"max_level": 256}, {"min_level": 120, "max_level": 11},
+                        {"starts_at": "23:00", "ends_at": "02:00"}, {"starts_at": "12:00+02:00"},
+                        {"ends_at": "bad"}, {"bonuses": {"xp": 25}}):
+            payload = deepcopy(valid)
+            payload["rules"][0].update(changes)
+            invalid.append(payload)
+        for key in ("repair", "spi_discount", "wp_discount"):
+            payload = deepcopy(valid)
+            payload["rules"][0]["bonuses"][key] = 100.1
+            invalid.append(payload)
+        invalid.extend([
+            {**valid, "revision": "0" * 64}, {**valid, "key": "happy_plan:999:4"},
+            {**valid, "ends_at": valid["starts_at"]},
+            {**valid, "rules": valid["rules"] * 2},
+            {**valid, "rules": valid["rules"] + [{**deepcopy(valid["rules"][0]), "id": None}]},
+        ])
+        for payload in invalid:
+            with self.subTest(payload=payload), self.assertRaises(DatabaseError):
+                EventCalendar(database).configure_happy_hour(payload)
+        self.assertTrue(all("UPDATE" not in call.args[1] for call in database.query.call_args_list))
+
+    def test_happy_plan_can_disable_all_weekly_bonuses(self):
+        rows, payload = self.happy_payload()
+        payload["rules"] = []
+        database = Mock()
+        database.query.side_effect = [[[], [], rows, [{"now": stamp(NOW)}]], []]
+        self.assertEqual(EventCalendar(database).configure_happy_hour(payload)["rules"], 0)
+        parameters = {entry["name"]: entry["value"] for entry in database.query.call_args.args[2]}
+        self.assertEqual(len(ElementTree.fromstring(parameters["@rules"])), 0)
+
     def test_calendar_groups_existing_monster_rules_and_honors_exact_horizon(self):
         boundary = NOW + timedelta(days=30)
         rows = [monster(), monster(2),
@@ -146,6 +225,79 @@ class EventCalendarTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("OPENRIVALS_LIVE_SQL") == "1", "Opt-in live SQL rollback checks.")
 class LiveEventCalendarTests(unittest.TestCase):
+    def test_happy_hour_fixture_saves_audits_and_rejects_connected_accounts(self):
+        database = Database()
+        plans = EventCalendar(database).status()["happy_hour_plans"]
+        plan = next(entry for entry in plans if entry["editable"] and entry["rules"])
+        for connected in (False, True):
+            captured = []
+
+            class FixtureDatabase:
+                def query(self, db, sql, parameters=()):
+                    if "DECLARE @rules_xml" not in sql:
+                        return database.query(db, sql, parameters)
+                    fixture_sql = (sql.replace("dbo.ti_HappyHourEvent", "#HappyFixture")
+                                   .replace("dbo.td_Account", "#AccountsFixture")
+                                   .replace("dbo.OpenRivalsEventHistory", "#HistoryFixture"))
+                    wrapped = f"""
+                        SELECT * INTO #HappyFixture FROM dbo.ti_HappyHourEvent;
+                        CREATE TABLE #AccountsFixture (ConnectingServerGroupID int);
+                        {'INSERT #AccountsFixture VALUES (10061);' if connected else ''}
+                        DECLARE @before nvarchar(max)=(SELECT * FROM #HappyFixture ORDER BY UniqueNumber FOR JSON PATH);
+                        BEGIN TRANSACTION;
+                        BEGIN TRY
+                            {fixture_sql}
+                            SELECT @before AS original,
+                                (SELECT * FROM #HappyFixture ORDER BY UniqueNumber FOR JSON PATH) AS changed,
+                                (SELECT TOP 1 PreviousRows FROM #HistoryFixture ORDER BY ID DESC) AS audited;
+                        END TRY BEGIN CATCH
+                            SELECT ERROR_NUMBER() AS rejected;
+                        END CATCH;
+                        IF @@TRANCOUNT>0 ROLLBACK;
+                        SELECT @before AS original,
+                            (SELECT * FROM #HappyFixture ORDER BY UniqueNumber FOR JSON PATH) AS restored;
+                    """
+                    captured.extend(database.query(db, wrapped, parameters))
+                    return []
+
+            payload = {key: deepcopy(plan[key]) for key in ("key", "revision", "starts_at", "ends_at", "rules")}
+            start = datetime.now().replace(microsecond=0)
+            payload.update(starts_at=start.isoformat(), ends_at=(start + timedelta(days=7)).isoformat())
+            payload["rules"] = [payload["rules"][0]]
+            payload["rules"][0]["bonuses"]["xp"] = 25
+            payload["rules"].append({**deepcopy(payload["rules"][0]), "id": None,
+                                     "weekday": (payload["rules"][0]["weekday"] + 1) % 7})
+            EventCalendar(FixtureDatabase()).configure_happy_hour(payload)
+            final = captured[-1][0]
+            self.assertEqual(json.loads(final["original"]), json.loads(final["restored"]))
+            if connected:
+                self.assertEqual(captured[0], [{"rejected": 51101}])
+            else:
+                result = captured[0][0]
+                before, after = json.loads(result["original"]), json.loads(result["changed"])
+                server, scope = map(int, plan["key"].split(":")[1:])
+                old_plan = [row for row in before if row["ServerGroupID"] == server
+                            and row["InfluenceType"] == scope and row["DayOfWeek"] <= 7]
+                self.assertEqual(old_plan, json.loads(result["audited"]))
+                unrelated = lambda rows: [row for row in rows if not (
+                    row["ServerGroupID"] == server and row["InfluenceType"] == scope
+                    and row["DayOfWeek"] <= 7)]
+                self.assertEqual(unrelated(before), unrelated(after))
+                period = lambda rows: [{key: value for key, value in row.items()
+                                        if key not in ("StartTime", "EndTime")}
+                                       for row in rows if row["ServerGroupID"] == server
+                                       and row["InfluenceType"] == scope and row["DayOfWeek"] == 7]
+                self.assertEqual(period(before), period(after))
+                changed = [row for row in after if row["ServerGroupID"] == server
+                           and row["InfluenceType"] == scope and row["DayOfWeek"] < 7]
+                self.assertEqual(len(changed), 2)
+                self.assertTrue(all(row["EXPRate"] == 0.25 for row in changed))
+                retained = next(row for row in changed if row["UniqueNumber"] == payload["rules"][0]["id"])
+                old = next(row for row in before if row["UniqueNumber"] == retained["UniqueNumber"])
+                for key, column in HAPPY_RATES.items():
+                    if key != "xp":
+                        self.assertEqual(retained[column], old[column])
+
     def test_timed_activation_preserves_conditions_audits_and_rolls_back(self):
         database = Database()
         snapshot = EventCalendar(database).status()

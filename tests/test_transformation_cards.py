@@ -237,3 +237,4 @@ class LiveTransformationCardTests(unittest.TestCase):
         self.assertIn("(A/B/M/I)", card["Description"])
         self.assertNotRegex(card["ItemName"], r"\d{7}$")
         self.assertIn("Hologram:", card["Description"])
+        self.assertNotIn("Model", card["Description"])

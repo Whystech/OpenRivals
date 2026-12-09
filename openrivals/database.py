@@ -116,7 +116,7 @@ class Database:
             """
             SELECT c.UniqueNumber AS id, c.AccountUniqueNumber AS account_id, c.CharacterName AS name,
                 c.UnitKind AS unit_kind, c.InfluenceType AS nation, c.Level AS level,
-                c.MapIndex AS map_id, c.Experience AS experience, p.ProfileID AS profile_id,
+                c.MapIndex AS map_id, c.Experience AS experience, c.FuelPart AS fuel_stat, p.ProfileID AS profile_id,
                 CASE c.Gender WHEN 0 THEN 'Female' WHEN 1 THEN 'Male' ELSE 'Unknown' END AS gender,
                 c.PilotFace AS pilot_face, c.WarPoint AS war_points,
                 c.RacingPoint AS racing_points, a.CashPoint AS cash,
@@ -322,6 +322,98 @@ class Database:
             ],
         )
 
+    def edit_balance(self, profile_id, character_id, currency, operation, value, expected=None):
+        if not isinstance(profile_id, str) or not re.fullmatch(r"[a-f0-9]{32}", profile_id):
+            raise DatabaseError("Choose a saved pilot.")
+        if type(character_id) is not int or not 0 < character_id <= 2147483647:
+            raise DatabaseError("Choose a character on this pilot account.")
+        if currency not in ("spi", "cash", "mileage", "war_points", "racing_points"):
+            raise DatabaseError("Choose SPI, credits, mileage, war points or racing points.")
+        if operation not in ("set", "add"):
+            raise DatabaseError("Choose Set or Add for this balance.")
+        for label, number in (("Amount", value), ("Expected balance", expected)):
+            if number is None and label == "Expected balance" and operation == "add":
+                continue
+            if type(number) is not int or not 0 <= number <= 2000000000:
+                raise DatabaseError(f"{label} must be a whole number from 0 to 2,000,000,000.")
+        self.query(
+            "atum2_db_1",
+            """
+            SET XACT_ABORT ON;
+            BEGIN TRY
+                BEGIN TRANSACTION;
+                DECLARE @account int,@current bigint,@next bigint,@connection int,@lock int;
+                EXEC @lock=sys.sp_getapplock @Resource=@profile,@LockMode='Exclusive',
+                    @LockOwner='Transaction',@LockTimeout=5000;
+                IF @lock<0 THROW 50170,'This pilot account is busy. Please retry.',1;
+                SELECT @account=p.AccountUniqueNumber,@connection=a.ConnectingServerGroupID,
+                    @current=CASE @currency WHEN 'cash' THEN a.CashPoint
+                        WHEN 'mileage' THEN p.MileagePoints WHEN 'war_points' THEN c.WarPoint
+                        WHEN 'racing_points' THEN c.RacingPoint ELSE 0 END
+                FROM dbo.OpenRivalsPilot p WITH (UPDLOCK,HOLDLOCK)
+                JOIN dbo.td_Character c WITH (UPDLOCK,HOLDLOCK)
+                    ON c.UniqueNumber=@character AND c.AccountUniqueNumber=p.AccountUniqueNumber
+                JOIN atum2_db_account.dbo.td_Account a WITH (UPDLOCK,HOLDLOCK)
+                    ON a.AccountUniqueNumber=p.AccountUniqueNumber
+                WHERE p.ProfileID=@profile AND (c.Race & 16384)=0;
+                IF @account IS NULL THROW 50171,'This character is not on the selected pilot account.',1;
+                IF @connection IS NULL OR @connection<>0
+                    THROW 50172,'Exit the game normally before editing balances.',1;
+                IF @currency='spi'
+                    SELECT @current=COALESCE(SUM(CONVERT(bigint,CurrentCount)),0)
+                    FROM dbo.td_Store WITH (UPDLOCK,HOLDLOCK)
+                    WHERE AccountUniqueNumber=@account AND Possess=@character
+                        AND ItemStorage=0 AND ItemNum=7000022;
+                IF @current IS NULL THROW 50173,'This saved balance is unavailable.',1;
+                IF @operation='set' AND @current<>@expected
+                    THROW 50174,'This balance changed. Refresh before setting it.',1;
+                SET @next=CASE WHEN @operation='add' THEN @current+@value ELSE @value END;
+                IF @next<0 OR @next>2000000000
+                    THROW 50175,'The resulting balance must be from 0 to 2,000,000,000.',1;
+                IF @currency='cash'
+                    UPDATE atum2_db_account.dbo.td_Account SET CashPoint=CONVERT(int,@next)
+                    WHERE AccountUniqueNumber=@account;
+                ELSE IF @currency='mileage'
+                    UPDATE dbo.OpenRivalsPilot SET MileagePoints=CONVERT(int,@next) WHERE ProfileID=@profile;
+                ELSE IF @currency='war_points'
+                    UPDATE dbo.td_Character SET WarPoint=CONVERT(int,@next)
+                    WHERE UniqueNumber=@character AND AccountUniqueNumber=@account;
+                ELSE IF @currency='racing_points'
+                    UPDATE dbo.td_Character SET RacingPoint=CONVERT(int,@next)
+                    WHERE UniqueNumber=@character AND AccountUniqueNumber=@account;
+                ELSE
+                BEGIN
+                    DECLARE @money bigint=(SELECT MIN(UniqueNumber) FROM dbo.td_Store WITH (UPDLOCK,HOLDLOCK)
+                        WHERE Possess=@character AND AccountUniqueNumber=@account
+                            AND ItemStorage=0 AND ItemNum=7000022);
+                    IF @money IS NULL
+                    BEGIN
+                        INSERT dbo.td_Store
+                            (AccountUniqueNumber,Possess,ItemStorage,Wear,CurrentCount,ItemWindowIndex,
+                             ItemNum,NumOfEnchants,PrefixCodeNum,SuffixCodeNum,CurrentEndurance,ColorCode,
+                             UsingTimeStamp,CreatedTime,ShapeItemNum,MainSvrItemUID,CoolingTime)
+                        VALUES (@account,@character,0,0,0,99,7000022,0,0,0,0,0,0,GETDATE(),0,0,0);
+                        SET @money=CONVERT(bigint,SCOPE_IDENTITY());
+                    END;
+                    UPDATE dbo.td_Store SET CurrentCount=CASE WHEN UniqueNumber=@money THEN CONVERT(int,@next) ELSE 0 END
+                    WHERE Possess=@character AND AccountUniqueNumber=@account
+                        AND ItemStorage=0 AND ItemNum=7000022;
+                END;
+                COMMIT;
+            END TRY
+            BEGIN CATCH
+                IF @@TRANCOUNT>0 ROLLBACK;
+                THROW;
+            END CATCH;
+            """,
+            [{"name": "@profile", "type": "VarChar", "size": 32, "value": profile_id},
+             {"name": "@character", "type": "Int", "value": character_id},
+             {"name": "@currency", "type": "VarChar", "size": 20, "value": currency},
+             {"name": "@operation", "type": "VarChar", "size": 3, "value": operation},
+             {"name": "@value", "type": "Int", "value": value},
+             {"name": "@expected", "type": "Int", "value": expected}],
+        )
+
     def gear_pictures(self):
         return self.query(
             "atum2_db_account",
@@ -370,6 +462,15 @@ class Database:
             raise DatabaseError("Choose a valid game character.")
         if type(storage) is not int or storage not in (0, 1):
             raise DatabaseError("Choose cargo or warehouse storage.")
+        fuel_columns = ",".join(
+            f"CASE WHEN i.DestParameter{n}=3 THEN i.ParameterValue{n} ELSE 0 END AS fuel_{n}"
+            for n in range(1, 9)
+        )
+        rare_parameters = ",".join(f"(r.DesParameter{n},r.ParameterValue{n})" for n in range(1, 10))
+        enchant_parameters = ",".join(f"(e.DestParameter{n},e.ParameterValue{n})" for n in range(1, 9))
+        shape_parameters = ",".join(
+            f"({n},shape_item.DestParameter{n},shape_item.ParameterValue{n})" for n in range(1, 9)
+        )
         tables = self.query(
             "atum2_db_1",
             f"""
@@ -383,7 +484,8 @@ class Database:
                 i.SourceIndex AS icon_source, i.Kind AS kind,
                 i.Description AS description, i.ReqMinLevel AS required_level,
                 i.ReqUnitKind AS required_gear, i.AbilityMin AS ability_min,
-                i.AbilityMax AS ability_max, i.Weight AS weight,
+                i.AbilityMax AS ability_max, i.Weight AS weight,i.MinTradeQuantity AS min_trade_quantity,
+                modifiers.weight_modifier,COALESCE(shape.fuel_bonus,0) AS shape_fuel_bonus,{fuel_columns},
                 i.HitRate AS hit_rate, i.Defense AS defense, i.Range AS range,
                 i.Endurance AS endurance, i.ReAttacktime AS reattack_ms,
                 i.ShotNum AS shots, i.MultiNum AS volleys, i.Price AS base_price,
@@ -398,9 +500,40 @@ class Database:
                 AND s.AccountUniqueNumber = c.AccountUniqueNumber
             LEFT JOIN atum2_db_account.dbo.ti_ItemInfo AS i ON i.ItemNum = s.ItemNum
             {HOLOGRAM_JOINS}
+            OUTER APPLY (
+                SELECT COALESCE(SUM(parameters.value),0) AS weight_modifier FROM (
+                    SELECT v.parameter,v.value
+                    FROM (VALUES (s.PrefixCodeNum),(s.SuffixCodeNum)) codes(code)
+                    JOIN atum2_db_account.dbo.ti_RareItemInfo r ON r.CodeNum=codes.code
+                    CROSS APPLY (VALUES {rare_parameters}) v(parameter,value)
+                    WHERE r.ReqItemKind IN (40,i.Kind)
+                        OR (r.ReqItemKind=43 AND i.Kind BETWEEN 0 AND 15)
+                        OR (r.ReqItemKind IN (44,45) AND i.Kind BETWEEN 0 AND 7)
+                        OR (r.ReqItemKind=47 AND i.Kind BETWEEN 8 AND 15)
+                        OR (r.ReqItemKind=48 AND i.Kind BETWEEN 8 AND 11)
+                        OR (r.ReqItemKind=49 AND i.Kind BETWEEN 12 AND 15)
+                    UNION ALL
+                    SELECT v.parameter,v.value FROM dbo.td_Enchant saved
+                    JOIN atum2_db_account.dbo.ti_ItemInfo e ON e.ItemNum=saved.EnchantItemNum
+                    CROSS APPLY (VALUES {enchant_parameters}) v(parameter,value)
+                    WHERE saved.TargetItemUniqueNumber=s.UniqueNumber AND saved.TargetItemNum=s.ItemNum
+                ) parameters WHERE parameters.parameter IN (75,76)
+            ) modifiers
+            OUTER APPLY (
+                SELECT TOP(1) CONVERT(int,v.value *
+                    CASE WHEN ss.AllStatLevel>10 THEN 10 ELSE ss.AllStatLevel END) AS fuel_bonus
+                FROM dbo.td_ShapeStatLevel ss
+                JOIN atum2_db_account.dbo.ti_ItemInfo shape_item ON shape_item.ItemNum=ss.ShapeItemNum
+                CROSS APPLY (VALUES {shape_parameters}) v(position,parameter,value)
+                WHERE ss.ItemUID=s.UniqueNumber AND ss.AllStatLevel>0 AND v.parameter=106
+                ORDER BY v.position
+            ) shape
             WHERE s.ItemStorage = @storage ORDER BY s.ItemWindowIndex, s.UniqueNumber;
             """,
             [{"name": "@character", "type": "Int", "value": character_id},
              {"name": "@storage", "type": "TinyInt", "value": storage}],
         )
-        return resolve_holograms(tables[0])
+        rows = tables[0]
+        for row in rows:
+            row["fuel_parameters"] = [row.pop(f"fuel_{n}") for n in range(1, 9)]
+        return resolve_holograms(rows)

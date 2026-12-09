@@ -101,8 +101,8 @@ receive one canonical reward rather than every duplicate card variant.
 New cards allow all four gears (A/B/M/I), retain the standard 30-minute duration
 and bonuses, and are capsule-only, with no cash/SPI shop price. Their names start
 with `[Hologram Card - Extra]`; monster names are shortened to fit the native
-39-byte limit. Numeric model IDs live in the description, not in place of the
-creature name. The description and dashboard catalogue/inventory retain the
+39-byte limit. Player-facing descriptions omit numeric model IDs and unverified-
+model boilerplate. The description and dashboard catalogue/inventory retain the
 full known creature name; source definitions without names are explicitly
 labelled `Unnamed NPC` / `Unnamed creature`, not assigned invented pet names.
 Initialization also updates previously generated cards to these rules without
@@ -210,11 +210,12 @@ without requiring a manual page reload.
 
 ## Offline inventory editor (source builds after v0.2.0)
 
-Open **Pilots & saves > Equipment & inventory** to search normal player equipment,
+Open **Pilots & saves > Add items & currency** to search normal player equipment,
 materials, cards (including generated NPC cards) and random capsules by name or
 item number. Filter by item type and maximum required level (with or without a
 name); filters are applied by SQL before the 50-result limit. Hover or keyboard-
-focus a catalogue match for a 48px native icon and item details; missing textures
+focus a catalogue match for native icons and item details. Supported gear names
+are decoded from the native gear mask, including all variants of each class; missing textures
 are reported explicitly. Native description color pairs (including `\r` for red warnings) are rendered
 as readable text spans, and `\n` produces a line break. Equipped tiles/tooltips
 show quantity only for stackable items or equipment with native charges/ammunition.
@@ -239,9 +240,33 @@ warehouse/escrow, skills, pets and SPI are not edited; use the game or pilot wal
 Deleting cargo removes its portable item-child records too. Stale quantities and
 foreign item UIDs are rejected. Item UIDs travel as strings to preserve bigint
 precision. New equipment uses native charge counts and full template endurance;
-nonstackable equipment is added one piece at a time, without random modifiers or
-enchantments. The editor conservatively limits new stacks to the native base
+nonstackable quantities create separate equipment pieces, each with native
+charges/endurance, without random modifiers or enchantments.
+Catalogue searches show 50 items per page. Next/previous navigation keeps the
+submitted filters and staged selections; submitting a search returns to page one.
+Stage multiple catalogue selections in the cargo grid and set each quantity
+under its icon. Quick buttons add 10, 100, 1,000 or 100,000 units; equipment is
+limited by available slots. Nothing is granted until **Add to cargo**.
+The entire manifest shares one SQL transaction and before/after account
+checkpoints: an invalid item or capacity failure rolls back every staged item.
+Changing delivery characters clears staging to avoid accidental cross-character grants.
+The editor conservatively limits new stacks to the native base
 inventory size (61 records including SPI), without spending expansion capacity.
+
+Cargo uses compact icon grids rather than list rows and separate Edit buttons.
+Select a tile to open the existing offline stack editor. Equipment and SPI are
+not duplicated in cargo; capacity reserves their slots. A smaller read-only cargo
+grid appears below the workshop wallets. Both pages show saved cargo used/free
+slots and native equipped load: loose cargo adds no load in this build.
+Weight includes valid affix/enchantment weight modifiers and countable-item
+`MinTradeQuantity`; weapon charges are not multiplied into weight. Transport
+uses saved fuel plus equipped CPU/armor-stat bonuses, capped at 300 fuel through
+level 100 and 340 thereafter, times 60 plus 300. This is a saved snapshot, not
+live server memory.
+
+Wallet quick + buttons change only a pending amount (initially zero), synchronised
+with its slider and preview. Add amount or Set balance makes one protected edit.
+Drafts survive refreshes of the same character and clear when its target changes.
 
 `python -m unittest tests.test_inventory tests.test_panel` runs focused checks.
 Stop native servers before running with `OPENRIVALS_TEST_SQL=1`; inventory SQL tests provision a temporary pilot
@@ -584,14 +609,18 @@ The profile **Edit** button also supports an offline game-character rename and
 gender change. Choose an original client portrait using the pictured buttons:
 female faces 0-4 and male faces 100-104. Choosing a picture saves that exact
 native face, including when gender stays the same. Renames preserve friend-list references instead of using the
-legacy cash rename procedure, which deletes them. Preferred gear/nation fields
-remain launcher preferences; this is not a gear conversion or nation switch.
+legacy cash rename procedure, which deletes them. Preferred gear is no longer
+shown in profile creation/editing; existing native gear classes are unchanged.
+Preferred nation remains a launcher preference, not a nation switch.
 Pilot cards and the inventory loadout show saved SPI/XP and currency balances.
 Credits and web points are account-wide; war/racing points are character-wide.
-The edit form has linked sliders and exact number inputs for SPI, credits,
+The **Add items & currency** tab has linked sliders and exact number inputs for SPI, credits,
 mileage, War Points and Racing Points, accepting whole numbers from 0 to
 2,000,000,000. Changes are atomic and rejected while the account is online.
-War Points and Racing Points update only the linked character's native fields;
+Each card supports Set, Add entered amount and +10/+100/+1,000/+100,000 grants.
+Set rejects stale balances; Add is calculated atomically from the saved balance.
+All edits are checkpointed and owner-checked for the selected account character.
+War Points and Racing Points update only that character's native fields;
 older API clients that omit these fields preserve their existing values.
 SPI updates only owned cargo money, never bank funds or another account's items.
 Mileage is a separate, persistent local account wallet. The
@@ -603,6 +632,23 @@ SPI counts the native money item in character cargo, with account ownership
 checked, not warehouse money or similarly named items. XP is total saved XP,
 not the amount remaining to the next level. These are SQL snapshots, not live
 in-memory counters.
+
+### Native gear progression
+
+**Gears & progression** lists all non-operation characters on the selected account,
+their six purchased/base stats, saved HP/shield/SP/fuel pools, level/XP and upgrade
+point balances. Saved pool maxima may include equipment; native login rebuilds
+equipment contributions.
+Native EP4.6 supports levels 1-120. Setting a level sets XP to its native threshold,
+adjusts unspent `BonusStat` by the level delta (minimum zero), and does not
+auto-distribute stats: the native level-up path has auto-distribution disabled.
+Downleveling retains purchased stats and does not refund them.
+Extra grants increment both `BonusStat` and `BonusStatPoint` (native reset credit).
+Native byte/reset-budget overflow rejects the transaction; no grant is silently
+clipped. Downleveling retains reset credit, although the combined unspent pool
+cannot distinguish level-earned from previously granted points.
+Edits require an unchanged progression revision, stopped client/servers/hosting,
+SQL offline-account ownership checks and full-account before/after checkpoints.
 
 The dashboard stays on Python plus browser JavaScript. Runtime polling uses a
 lightweight, SQL-free status endpoint and does not rebuild pilot/world editors,
@@ -636,7 +682,24 @@ name resolution does not retarget a spawn to a different monster ID.
 Happy Hour activation edits the overall `DayOfWeek=7` period, not the otherwise
 ignored years on weekday rows. Calendar occurrences use the weekday/time,
 period limits, native first-match priority and level/nation descriptions.
-Existing bonus values are preserved. PC-cafe-only period templates are not
+The Happy Hour editor exposes percentage bonuses, weekly days/time windows,
+level ranges and the finite overall period for each nation/server plan.
+Entering **25** means **+25%** (native `0.25`, 1.25x base XP), not native `25`.
+The imported +2,500% and periods extending to 2050 are real source settings;
+they are not changed automatically. All-nation and nation plans can stack
+when the pilot meets their level limits. Each plan is edited independently.
+Add/remove weekly windows to control frequency, or remove all weekly windows
+to disable that plan. Windows must stay within one day and may not overlap
+within a plan; split overnight schedules into two days. The native runtime
+supports weekly recurrence inside the overall dates, not arbitrary monthly rules.
+The authenticated `POST /api/events/happy-hour` saves the full selected plan
+under the shared event lock, with complete native-row revision checks,
+connected-account/offline guards and an audit of every previous row.
+Retained weekly rules keep their native IDs; period bonuses, other nations,
+other server groups and PC-cafe rows are untouched. XML transports the typed
+rule set without requiring a database compatibility-level upgrade.
+Recovery, enchantment, XP repair and shop discounts are also editable.
+PC-cafe-only period templates are not
 presented as general-purpose activations. Level-up and other reward types
 without verified runtime date enforcement remain non-schedulable;
 in particular, the native level-up path does not reliably honor end dates
@@ -669,8 +732,10 @@ create tables or change native schedules. The opt-in
 transactions and verify unchanged native conditions, audit contents and dates.
 
 **Live map** shows top-down live NPC/monster positions and a count, with an
-optional selected-pilot marker and hover details. Follow mode resolves the
-character's actual map/channel in FieldServer memory, not its last saved SQL map.
+online-pilot markers and hover details. Follow pilots prefers the selected
+profile's online character and otherwise follows an online pilot, including
+other account gear slots. All pilots on that map/channel are shown in cyan.
+Follow mode resolves actual map/channel in FieldServer memory, not saved SQL positions.
 Manual selection can inspect another loaded map/channel, including empty ones.
 Snapshots refresh every five seconds only while the map page and browser tab
 are visible; multiple tabs share a five-second backend cache. Names are loaded
@@ -678,6 +743,13 @@ once from SQL. Offline pilots, unavailable maps, and stale snapshots are marked
 explicitly rather than reported as zero NPCs. X/Z is shown; altitude and terrain
 artwork are not included. Native positions stay on the loopback monitor
 connection, behind its existing monitor/IP gate and the panel's session token.
+Polling resumes automatically after an offline/unavailable response instead of
+permanently stopping until a manual refresh.
+The detailed V2 monitor includes current/maximum NPC HP and all online pilots.
+The scrollable NPC list shows health; selecting a row marks its live position
+with a gold circle across refreshes. Native name color/control escapes are
+removed from catalogue names. V1 monitor requests remain supported; V2 uses
+separate message IDs without colliding with the native-save protocol.
 
 Tracking needs the staged, updated FieldServer. When the game/servers are active,
 updates remain staged: exit the game normally, stop local servers, close/reopen

@@ -60,11 +60,14 @@ BEGIN TRY
         THROW 50158, 'Only stackable item quantities can be changed.', 1;
     IF @operation='add'
     BEGIN
-        IF dbo.atum_IsCountableItem(@kind)<>1 AND @quantity<>1
-            THROW 50159, 'Equipment is added one piece at a time, not as a stack.', 1;
+        DECLARE @pieces int=CASE WHEN dbo.atum_IsCountableItem(@kind)=1 THEN 1 ELSE @quantity END;
+        IF @pieces>61
+            THROW 50159, 'Equipment quantities mean separate pieces; the cargo limit is 61 slots.', 1;
         IF (SELECT COUNT(*) FROM dbo.td_Store WITH (UPDLOCK,HOLDLOCK)
-            WHERE AccountUniqueNumber=@account AND Possess=@character AND ItemStorage=0)>=61
+            WHERE AccountUniqueNumber=@account AND Possess=@character AND ItemStorage=0)>61-@pieces
             THROW 50160, 'The editor base-inventory limit is reached. Remove cargo or edit an existing stack.', 1;
+        WHILE @pieces>0
+        BEGIN
         INSERT dbo.td_Store
             (AccountUniqueNumber,Possess,ItemStorage,Wear,CurrentCount,ItemWindowIndex,
              ItemNum,NumOfEnchants,PrefixCodeNum,SuffixCodeNum,CurrentEndurance,ColorCode,
@@ -74,6 +77,8 @@ BEGIN TRY
                 WHEN dbo.atum_IsChargableItem(Kind)=1 THEN Charging ELSE 1 END,
             99,ItemNum,0,@reward_prefix,@reward_suffix,Endurance,0,0,GETDATE(),0,0,0
         FROM atum2_db_account.dbo.ti_ItemInfo WHERE ItemNum=@item;
+        SET @pieces-=1;
+        END;
         IF @reward IS NOT NULL
         BEGIN
             IF OBJECT_ID(N'dbo.OpenRivalsRewardHistory',N'U') IS NULL

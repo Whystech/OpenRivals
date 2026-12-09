@@ -4,10 +4,11 @@ const $ = (selector) => document.querySelector(selector);
 const token = $('meta[name="panel-token"]').content;
 const labels = {
   play: "PLAY", pilots: "PILOTS & SAVES", inventory: "PILOTS & SAVES / INVENTORY",
+  workshop: "PILOTS & SAVES / ITEMS & CURRENCY", gears: "PILOTS & SAVES / PROGRESSION",
   worlds: "WORLD TOOLS", map: "WORLD TOOLS / LIVE MAP", economy: "WORLD TOOLS / ECONOMY",
   events: "EVENTS", display: "CLIENT", setup: "SERVER & PANEL",
 };
-const pageGroups = {play: "play", pilots: "saves", inventory: "saves",
+const pageGroups = {play: "play", pilots: "saves", inventory: "saves", workshop: "saves", gears: "saves",
   worlds: "world", map: "world", economy: "world", events: "events", display: "client", setup: "server"};
 let state;
 let toastTimer;
@@ -23,10 +24,26 @@ let pollTimer;
 let stateRevision = 0;
 let panelClosed = false;
 let inventoryData;
-let inventoryView = "list";
-let catalogueSelection;
+const stagedItems = new Map();
+const walletDrafts = new Map();
+let walletContext = "";
+let stagingContext = "";
+let progressionData;
+let progressionRequest = 0;
 let inventorySelection;
 let catalogueRequest = 0;
+let catalogueFilters = null;
+let catalogueOffset = 0;
+let happyPlan;
+let happyWorld;
+let happyDirty = false;
+const happyBonusLabels = {
+  xp: "XP bonus", spi: "SPI bonus", drops: "Item drop bonus", rare_drops: "Rare drop bonus",
+  war_points: "War Point bonus", repair: "XP repair", hp_recovery: "HP recovery",
+  shield_recovery: "Shield recovery", sp_recovery: "SP recovery",
+  weapon_enchant: "Weapon enchant", armor_enchant: "Armor enchant", other_enchant: "Other enchant",
+  spi_discount: "SPI discount", wp_discount: "WP discount",
+};
 let pilotPictures;
 let mapScript;
 let installationTimer;
@@ -82,6 +99,7 @@ function notify(message) {
 
 async function request(path, body) {
   const response = await fetch(path, {
+    cache: "no-store",
     method: body === undefined ? "GET" : "POST",
     headers: { "Content-Type": "application/json", "X-Panel-Token": token },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -131,7 +149,7 @@ function route() {
   }
   $("#inventory-tooltip").hidden = true;
   $("#page-label").textContent = labels[current];
-  if (current === "inventory" && state) loadInventory();
+  if (["inventory", "workshop", "gears"].includes(current) && state) loadInventory();
   clearTimeout(eventTimer);
   if (current === "events" && state) loadEvents();
 }
@@ -171,8 +189,178 @@ function renderEventControls() {
   $("#event-dates").disabled = !available || !eventSelection?.editable;
   $("#event-save-status").textContent = reason;
   $("#refresh-events").disabled = !available || eventLoading;
+  renderHappyControls();
   renderRewardControls();
 }
+
+function renderHappyControls() {
+  if (happyWorld && happyWorld !== state.selected_world) {
+    happyPlan = undefined;
+    happyDirty = false;
+  }
+  const current = eventData?.happy_hour_plans?.find(plan => plan.key === happyPlan?.key);
+  const available = state.api_features?.includes("happy-hour-editor") && current?.editable;
+  const stale = current && current.revision !== happyPlan.revision;
+  const offline = state.servers.state === "stopped" && ["stopped", "exited"].includes(state.client.state)
+    && !state.multiplayer?.hosting && !state.multiplayer?.away?.active;
+  $("#happy-fields").disabled = !available;
+  $("#happy-save").disabled = !available || stale || !offline || eventLoading;
+  $("#happy-reload").disabled = !current || eventLoading;
+  $("#happy-plan").disabled = !eventData?.happy_hour_plans?.length;
+  $("#happy-save-status").textContent = !state.api_features?.includes("happy-hour-editor")
+    ? "This editor needs the updated dashboard backend. Stop the game, use Close panel server, then relaunch OpenRivals."
+    : !current ? "Refresh the calendar and choose a Happy Hour plan."
+    : !current.editable ? current.reason
+    : stale ? "This plan changed. Reload the saved plan before saving."
+    : !offline ? "You can prepare edits now. Exit clients and stop servers / hosting before saving; start servers afterwards to apply."
+    : happyDirty ? "Unsaved changes. Saving updates only this plan and records its previous rules."
+    : "Review the percentages and weekly schedule. Nothing changes until Save Happy Hour plan.";
+}
+
+function chooseHappyPlan(key, discard = true) {
+  if (discard && happyDirty && !confirm("Discard the unsaved Happy Hour edits?")) {
+    $("#happy-plan").value = happyPlan.key;
+    return;
+  }
+  const plan = eventData?.happy_hour_plans?.find(entry => entry.key === key);
+  happyPlan = plan ? structuredClone(plan) : undefined;
+  happyWorld = state.selected_world;
+  happyDirty = false;
+  renderHappyEditor();
+}
+
+function renderHappyPlans() {
+  const plans = eventData.happy_hour_plans ?? [];
+  $("#happy-plan").replaceChildren(...plans.map(plan => new Option(plan.name, plan.key)));
+  if (!happyPlan || happyWorld !== state.selected_world) {
+    chooseHappyPlan((plans.find(plan => plan.key.endsWith(":255")) ?? plans[0])?.key, false);
+  }
+  if (happyPlan) {
+    if (!plans.some(plan => plan.key === happyPlan.key)) $("#happy-plan").add(new Option(`${happyPlan.name} / unavailable`, happyPlan.key));
+    $("#happy-plan").value = happyPlan.key;
+  }
+  renderHappyControls();
+}
+
+function markHappyDirty() {
+  happyDirty = true;
+  renderHappyControls();
+}
+
+function renderHappyPeriod() {
+  if (!happyPlan) return;
+  const days = (new Date(`${happyPlan.ends_at}Z`) - new Date(`${happyPlan.starts_at}Z`)) / 86400000;
+  $("#happy-period-warning").textContent = days > 366
+    ? "Long-running imported period: this can feel permanent. Choose a shorter end date or use a preset."
+    : "Weekly bonuses apply only inside these overall dates.";
+}
+
+function renderHappyEditor() {
+  $("#happy-rules").replaceChildren();
+  $("#happy-start").value = happyPlan?.starts_at?.slice(0, 19) ?? "";
+  $("#happy-end").value = happyPlan?.ends_at?.slice(0, 19) ?? "";
+  const rules = happyPlan?.rules ?? [];
+  $("#happy-rule-count").textContent = `${rules.length} weekly window(s)`;
+  $("#happy-add-rule").disabled = rules.length >= 128;
+  $("#happy-copy-bonuses").disabled = !rules.length;
+  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  for (const [index, rule] of rules.entries()) {
+    const card = node("article", "happy-rule");
+    const heading = node("div", "toolbar");
+    const remove = node("button", "secondary", "Remove window");
+    remove.type = "button";
+    remove.onclick = () => { happyPlan.rules.splice(index, 1); markHappyDirty(); renderHappyEditor(); };
+    heading.append(node("strong", "", `Window ${index + 1}`), remove);
+    card.append(heading);
+    const grid = node("div", "happy-rule-grid");
+    for (const [key, label, type, min, max] of [
+      ["weekday", "Day", "select"], ["starts_at", "From", "time"], ["ends_at", "Until", "time"],
+      ["min_level", "Minimum level", "number", 0, 255], ["max_level", "Maximum level", "number", 0, 255],
+    ]) {
+      const field = node("label", "", label);
+      const input = node(type === "select" ? "select" : "input");
+      if (type === "select") days.forEach((day, value) => input.add(new Option(day, value)));
+      else { input.type = type; input.step = "1"; input.required = true; }
+      if (type === "number") { input.min = min; input.max = max; }
+      input.value = rule[key];
+      input.oninput = () => { rule[key] = type === "time" ? input.value : Number(input.value); markHappyDirty(); };
+      field.append(input);
+      grid.append(field);
+    }
+    card.append(grid);
+    const primary = node("div", "happy-rule-grid");
+    const advanced = node("details", "happy-advanced");
+    advanced.append(node("summary", "", "Recovery, enchantment, repair and discount bonuses"));
+    const secondary = node("div", "happy-rule-grid");
+    const preview = node("p", "hint");
+    const updatePreview = () => { preview.textContent = `XP: +${amount(rule.bonuses.xp)}% = ${amount(1 + rule.bonuses.xp / 100)}x base from this rule alone.`; };
+    for (const [key, label] of Object.entries(happyBonusLabels)) {
+      const field = node("label", "", `${label} (%)`);
+      const input = node("input");
+      input.type = "number"; input.min = "0"; input.step = "any"; input.required = true;
+      input.max = ["repair", "spi_discount", "wp_discount"].includes(key) ? "100" : "10000";
+      input.value = rule.bonuses[key];
+      input.dataset.happyBonus = key;
+      input.oninput = () => { rule.bonuses[key] = Number(input.value); markHappyDirty(); updatePreview(); };
+      field.append(input);
+      (["xp", "spi", "drops", "rare_drops", "war_points"].includes(key) ? primary : secondary).append(field);
+    }
+    advanced.append(secondary);
+    updatePreview();
+    card.append(primary, preview, advanced);
+    $("#happy-rules").append(card);
+  }
+  if (!rules.length) $("#happy-rules").append(node("p", "hint", "No weekly windows: this plan grants no recurring bonuses."));
+  renderHappyPeriod();
+  renderHappyControls();
+}
+
+$("#happy-plan").onchange = () => chooseHappyPlan($("#happy-plan").value);
+$("#happy-reload").onclick = () => chooseHappyPlan(happyPlan?.key);
+for (const [selector, key] of [["#happy-start", "starts_at"], ["#happy-end", "ends_at"]]) {
+  $(selector).oninput = () => {
+    happyPlan[key] = $(selector).value;
+    markHappyDirty();
+    renderHappyPeriod();
+  };
+}
+for (const button of document.querySelectorAll("[data-happy-days]")) {
+  button.onclick = () => {
+    happyPlan.starts_at = eventData.now.slice(0, 19);
+    const end = new Date(`${happyPlan.starts_at}Z`);
+    end.setUTCDate(end.getUTCDate() + Number(button.dataset.happyDays));
+    happyPlan.ends_at = end.toISOString().slice(0, 19);
+    markHappyDirty();
+    renderHappyEditor();
+  };
+}
+$("#happy-add-rule").onclick = () => {
+  if (!happyPlan || happyPlan.rules.length >= 128) return;
+  const free = Array.from({length: 7}, (_, day) => day).find(day => !happyPlan.rules.some(rule => rule.weekday === day));
+  happyPlan.rules.push({id: null, weekday: free ?? 0, starts_at: "18:00:00", ends_at: "20:00:00",
+    min_level: 1, max_level: 120, bonuses: Object.fromEntries(Object.keys(happyBonusLabels).map(key => [key, key === "xp" ? 25 : 0]))});
+  markHappyDirty();
+  renderHappyEditor();
+};
+$("#happy-copy-bonuses").onclick = () => {
+  for (const rule of happyPlan.rules) rule.bonuses = {...happyPlan.rules[0].bonuses};
+  markHappyDirty();
+  renderHappyEditor();
+};
+$("#happy-form").onsubmit = event => {
+  event.preventDefault();
+  if (!happyPlan || $("#happy-save").disabled) return;
+  if (!confirm(`Save ${happyPlan.rules.length} weekly windows for ${happyPlan.name}? Other plans are unchanged and may still grant bonuses. Start game servers afterwards to apply.`)) return;
+  const data = {key: happyPlan.key, revision: happyPlan.revision, starts_at: $("#happy-start").value,
+    ends_at: $("#happy-end").value, rules: happyPlan.rules};
+  perform(async () => {
+    const result = await request("/api/events/happy-hour", data);
+    happyDirty = false;
+    happyPlan = undefined;
+    notify(result.message);
+    await loadEvents();
+  });
+};
 
 function renderEventTimeline(selector, entries, emptyText) {
   const target = $(selector);
@@ -282,6 +470,7 @@ function renderEventCalendar() {
   }
   renderEventCatalogue();
   renderRewardCatalogue();
+  renderHappyPlans();
 }
 
 function rewardPilot() {
@@ -569,25 +758,11 @@ function fillPilot(profile, saved) {
   $("#save-pilot").textContent = profile ? "Save profile" : "Create profile";
   $("#new-pilot").hidden = !profile;
   $("#pilot-face").value = saved?.pilot_face ?? profile?.pilot_face ?? ($("#pilot-gender").value === "Male" ? 100 : 0);
-  $("#pilot-wallet").hidden = !saved;
-  $("#pilot-wallet").disabled = !saved;
-  for (const key of ["spi", "cash", "mileage", "war_points", "racing_points"]) {
-    form.elements.namedItem(key).value = saved?.[key] ?? 0;
-  }
-  syncBalanceSliders();
   renderPilotPictures();
 }
 
-function syncBalanceSliders() {
-  for (const slider of document.querySelectorAll("[data-balance]")) {
-    const input = $("#pilot-form").elements.namedItem(slider.dataset.balance);
-    slider.value = input.value;
-    slider.setAttribute("aria-valuetext", amount(Number(input.value)));
-  }
-}
-
 function renderPilotPictures() {
-  for (const selector of ["#gear-pictures", "#portrait-pictures"]) $(selector).replaceChildren();
+  $("#portrait-pictures").replaceChildren();
   if (!pilotPictures) return;
   const choice = (label, image, selected, select) => {
     const button = node("button", "picture-choice");
@@ -600,10 +775,6 @@ function renderPilotPictures() {
     button.onclick = () => { select(); renderPilotPictures(); };
     return button;
   };
-  for (const gear of pilotPictures.gears) {
-    $("#gear-pictures").append(choice(gear.gear, gear.image, $("#pilot-gear").value === gear.gear,
-      () => { $("#pilot-gear").value = gear.gear; }));
-  }
   const portraits = pilotPictures.portraits;
   for (const [index, portrait] of portraits.entries()) {
     $("#portrait-pictures").append(choice(`${portrait.gender} ${index % 5 + 1}`, portrait.image,
@@ -874,7 +1045,7 @@ function render(liveOnly = false) {
     ? `Network detection failed: ${state.network.error}`
     : `Detected LAN addresses: ${state.network.addresses.join(", ") || "none"}`;
   const currentInventory = `${state.selected_world}:${state.selected_pilot}:${character?.id}:${state.game.ready}`;
-  if (location.hash === "#inventory" && currentInventory !== inventoryKey) loadInventory();
+  if (["#inventory", "#workshop", "#gears"].includes(location.hash) && currentInventory !== inventoryKey) loadInventory();
 }
 
 function renderMapSupport() {
@@ -1126,12 +1297,9 @@ async function loadInventory() {
   $("#inventory-tooltip").hidden = true;
   inventoryData = null;
   inventorySelection = null;
-  catalogueSelection = null;
-  ++catalogueRequest;
-  $("#inventory-add-form").hidden = true;
-  for (const button of $("#item-catalogue-results").children) button.setAttribute("aria-pressed", "false");
   $("#inventory-edit-card").hidden = true;
-  $("#inventory-items").replaceChildren();
+  $("#inventory-gallery").replaceChildren();
+  renderWorkshop();
   if (!state.game.ready) {
     message.textContent = state.game.error;
     return;
@@ -1159,10 +1327,16 @@ async function loadInventory() {
     if (kinds.some((kind) => String(kind) === selectedType)) typeFilter.value = selectedType;
     renderInventoryItems();
     renderInventoryEditorState();
+    renderWorkshop();
+    if (location.hash === "#gears") loadProgression();
     $("#inventory-empty").hidden = true;
     $("#inventory-content").hidden = false;
   } catch (error) {
-    if (generation === inventoryRequest) message.textContent = `Inventory could not be read: ${error.message}`;
+    if (generation === inventoryRequest) {
+      message.textContent = `Inventory could not be read: ${error.message}`;
+      $("#workshop-status").textContent = message.textContent;
+      $("#progression-status").textContent = message.textContent;
+    }
   }
 }
 
@@ -1229,9 +1403,11 @@ function showItemDetails(item, target) {
     tooltip.append(description);
   }
   const details = node("dl", "item-stats");
+  const gears = [["B-Gear", 15], ["M-Gear", 240], ["A-Gear", 3840], ["I-Gear", 61440]]
+    .filter(([, mask]) => item.required_gear & mask).map(([name]) => name);
   const values = [
     ["Quantity", hasItemQuantity(item) ? item.quantity : undefined], ["Enchants", item.enchants],
-    ["Required level", item.required_level], ["Required gear mask", item.required_gear],
+    ["Required level", item.required_level], ["Supported gears", gears.join(" / ") || undefined],
     ["Base ability (min)", item.ability_min], ["Base ability (max)", item.ability_max],
     ["Weight", item.weight], ["Base hit rate", item.hit_rate], ["Base defense", item.defense],
     ["Range", item.range], ["Base endurance", item.endurance], ["Reattack time (ms)", item.reattack_ms],
@@ -1239,7 +1415,8 @@ function showItemDetails(item, target) {
   ];
   for (const [label, value] of values) {
     if (value === undefined || value === null || (value === 0 && !["Quantity", "Enchants"].includes(label))) continue;
-    details.append(node("dt", "", label), node("dd", "", Number.isInteger(value) ? value.toLocaleString() : Number(value.toFixed(4)).toLocaleString()));
+    details.append(node("dt", "", label), node("dd", "", typeof value === "string" ? value
+      : Number.isInteger(value) ? value.toLocaleString() : Number(value.toFixed(4)).toLocaleString()));
   }
   tooltip.append(details);
   if (item.icon_error) tooltip.append(node("p", "hint", `Picture unavailable: ${item.icon_error}`));
@@ -1280,8 +1457,8 @@ function renderInventoryItems() {
   if (!inventoryData) return;
   const {character, items: equipment} = inventoryData;
   const warehouse = $("#inventory-storage").value === "warehouse";
-  const items = warehouse ? inventoryData.warehouse : equipment;
-  $("#inventory-storage-title").textContent = warehouse ? `${character.name}'s warehouse` : "Equipment & cargo";
+  const items = warehouse ? inventoryData.warehouse : cargoItems();
+  $("#inventory-storage-title").textContent = warehouse ? `${character.name}'s warehouse` : "Cargo";
   $("#inventory-tooltip").hidden = true;
   $("#inventory-pilot").replaceChildren(
     pilotArtwork(state.selected_pilot, "", character),
@@ -1305,52 +1482,67 @@ function renderInventoryItems() {
   const type = $("#inventory-type").value;
   const filtered = items.filter((item) => (type === "all" || String(item.kind) === type)
     && `${item.name || ""} ${item.item_id}`.toLowerCase().includes(term));
-  $("#inventory-count").textContent = `${filtered.length} of ${items.length} saved item stacks`;
-  $("#inventory-items").replaceChildren();
+  $("#inventory-count").textContent = `${filtered.length} of ${items.length} saved item slots`;
   $("#inventory-gallery").replaceChildren();
   for (const item of filtered) {
-      const row = node("tr", item.wear ? "is-equipped" : "");
-      const name = node("button", "item-list-name", item.name || `Item #${item.item_id}`);
-      name.type = "button";
-      if (item.wear) name.setAttribute("aria-label", `${name.textContent}, equipped`);
-      attachItemDetails(name, item);
-      const cell = node("td");
-      cell.append(name);
-      row.append(
-        cell,
-        node("td", "", item.quantity),
-        node("td", "", item.enchants),
-      );
-      const controls = node("td");
-      const edit = node("button", "secondary inventory-edit-button", "Edit");
-      edit.type = "button";
-      edit.dataset.editable = String(item.editable === true);
-      edit.disabled = !inventoryEditorAvailable() || item.editable !== true;
-      edit.title = item.editable ? "Edit this cargo stack" : "Equipped, active, currency or unsupported item";
-      edit.onclick = () => selectInventoryItem(item);
-      controls.append(edit);
-      row.append(controls);
-      $("#inventory-items").append(row);
-      const galleryEntry = node("div");
-      galleryEntry.append(itemTile(item), edit.cloneNode(true));
-      galleryEntry.lastChild.onclick = () => selectInventoryItem(item);
-      $("#inventory-gallery").append(galleryEntry);
-    }
-    if (!filtered.length) {
-      const message = items.length ? "No items match your filters."
-        : warehouse ? "This character's warehouse compartment is empty." : "This character has no equipment or cargo.";
-      const cell = node("td", "hint", message);
-      cell.colSpan = 4;
-      const row = node("tr");
-      row.append(cell);
-      $("#inventory-items").append(row);
-      $("#inventory-gallery").append(node("p", "hint", message));
-    }
-  $("#inventory-list").hidden = inventoryView !== "list";
-  $("#inventory-gallery").hidden = inventoryView !== "gallery";
-  for (const view of ["list", "gallery"]) {
-    $(`#inventory-${view}-view`).setAttribute("aria-pressed", String(inventoryView === view));
+    const tile = itemTile(item);
+    tile.classList.add("cargo-tile");
+    tile.dataset.itemUid = item.id;
+    tile.dataset.editable = String(!warehouse && item.editable === true);
+    tile.title = !warehouse && item.editable ? "Select to edit this cargo item while offline" : "Inspect saved item";
+    if (!warehouse && item.editable) tile.onclick = () => selectInventoryItem(item);
+    if (item.enchants) tile.append(node("span", "cargo-enchants", `+${item.enchants}`));
+    $("#inventory-gallery").append(tile);
   }
+  if (!filtered.length) $("#inventory-gallery").append(node("p", "hint", items.length
+    ? "No items match your filters." : warehouse ? "This warehouse compartment is empty." : "This character's cargo is empty."));
+  if (!warehouse && !term && type === "all") renderFreeCargoSlots($("#inventory-gallery"));
+  renderCargoCapacity("#inventory-capacity");
+}
+
+function renderFreeCargoSlots(target) {
+  for (let index = 0; index < (inventoryData?.cargo?.free_slots ?? 0); index++) {
+    const empty = node("div", "cargo-empty");
+    empty.setAttribute("aria-hidden", "true");
+    target.append(empty);
+  }
+}
+
+function cargoItems() {
+  return (inventoryData?.items ?? []).filter((item) => !item.wear && item.item_id !== 7000022);
+}
+
+function renderCargoCapacity(selector) {
+  const target = $(selector);
+  target.replaceChildren();
+  const cargo = inventoryData?.cargo;
+  if (!cargo) {
+    target.append(node("p", "hint", inventoryData ? "Restart the dashboard backend to load cargo capacity." : "Reading saved cargo capacity..."));
+    return;
+  }
+  for (const [label, value] of [["Cargo items", `${amount(cargo.cargo_used)} / ${amount(cargo.cargo_limit)}`],
+    ["Free cargo slots", amount(cargo.free_slots)],
+    ["Equipped weight / max", `${amount(cargo.weight)} / ${amount(cargo.max_weight)}`]]) {
+    const metric = node("div", "cargo-metric");
+    metric.append(node("span", "hint", label), node("strong", "", value));
+    target.append(metric);
+  }
+  target.append(node("p", "hint cargo-capacity-note", cargo.weight_error
+    || `Saved snapshot. Native load counts equipped items, not loose cargo. ${cargo.slots_used} / ${cargo.slot_limit} editor slots used, including equipment and SPI; expansions are not spent by the editor.`));
+}
+
+function renderWorkshopCargo() {
+  renderCargoCapacity("#workshop-capacity");
+  const target = $("#workshop-cargo");
+  target.replaceChildren();
+  const items = cargoItems();
+  for (const item of items) {
+    const tile = itemTile(item);
+    tile.classList.add("cargo-tile");
+    target.append(tile);
+  }
+  if (!items.length) target.append(node("p", "hint", inventoryData ? "This character's cargo is empty." : "Reading current cargo..."));
+  renderFreeCargoSlots(target);
 }
 
 function inventoryEditorBlocker(profileId = state?.selected_pilot) {
@@ -1372,7 +1564,7 @@ function inventoryViewBlocker() {
   if (!inventoryData?.character || inventoryContext !== `${state.selected_world}:${state.selected_pilot}`) {
     return "Refresh inventory and select an account character before editing.";
   }
-  if ($("#inventory-storage").value === "warehouse") return "Warehouse inspection is read-only. Switch to character equipment & cargo to edit cargo.";
+  if (location.hash === "#inventory" && $("#inventory-storage").value === "warehouse") return "Warehouse inspection is read-only. Switch to character equipment & cargo to edit cargo.";
   return "";
 }
 
@@ -1384,10 +1576,254 @@ function renderInventoryEditorState() {
   $("#inventory-add-status").textContent = available ? "" : message;
   $("#inventory-add-fields").disabled = !available;
   $("#inventory-edit-fields").disabled = !available;
-  for (const button of document.querySelectorAll(".inventory-edit-button")) {
-    button.disabled = !available || button.dataset.editable !== "true";
+  for (const tile of document.querySelectorAll("#inventory-gallery .cargo-tile")) {
+    tile.classList.toggle("is-editable", available && tile.dataset.editable === "true");
+  }
+  for (const control of document.querySelectorAll("#wallet-controls button, #wallet-controls input")) control.disabled = !available;
+  $("#progression-fields").disabled = Boolean(inventoryEditorBlocker()) || !progressionData
+    || progressionData.character.id !== inventoryData?.character.id;
+  $("#staging-submit").disabled = !available || !stagedItems.size || !state.api_features?.includes("inventory-batch");
+  updateStagingSummary();
+}
+
+function stageItem(item) {
+  if (busy) return;
+  if (!inventoryData?.character) { notify("Choose an account character before staging items."); return; }
+  if (!stagedItems.has(item.item_id) && stagedItems.size >= 61) { notify("A manifest supports at most 61 item selections."); return; }
+  const entry = stagedItems.get(item.item_id) ?? {item, quantity: 0};
+  if (entry.quantity >= (item.countable ? 2000000000 : 61)) { notify("This staged item has reached its quantity limit."); return; }
+  entry.quantity++;
+  stagedItems.set(item.item_id, entry);
+  renderStaging();
+}
+
+function updateStagingSummary() {
+  const entries = [...stagedItems.values()];
+  const valid = entries.every(({item, quantity}) => Number.isSafeInteger(quantity) && quantity > 0
+    && quantity <= (item.countable ? 2000000000 : 61));
+  const slots = entries.reduce((sum, {item, quantity}) => sum + (item.countable ? 1 : quantity), 0);
+  $("#staging-count").textContent = `${entries.length} SELECTION${entries.length === 1 ? "" : "S"}`;
+  $("#staging-summary").textContent = !entries.length ? "Your manifest is empty. Choose items from the catalogue."
+    : !valid ? "Every quantity must be a positive whole number within its displayed limit."
+    : `${amount(slots)} new cargo slots. The native 61-slot limit, including existing cargo, is checked atomically before delivery.`
+      + (slots > 61 ? " Reduce this manifest: it exceeds the entire cargo capacity." : "");
+  $("#staging-submit").disabled = !entries.length || !valid || slots > 61 || !inventoryEditorAvailable()
+    || !state?.api_features?.includes("inventory-batch");
+}
+
+function renderStaging() {
+  const grid = $("#staging-items");
+  grid.replaceChildren();
+  for (const [id, entry] of stagedItems) {
+    const {item} = entry;
+    const card = node("div", "staged-item");
+    card.append(itemTile({...item, quantity: entry.quantity}));
+    const label = node("label", "", item.countable ? "Stack quantity" : "Separate pieces");
+    label.htmlFor = `staged-quantity-${id}`;
+    const input = node("input");
+    input.id = label.htmlFor;
+    input.type = "number"; input.min = "1"; input.max = item.countable ? "2000000000" : "61";
+    input.step = "1"; input.required = true; input.value = entry.quantity;
+    input.oninput = () => {
+      if (busy) { input.value = entry.quantity; return; }
+      entry.quantity = Number(input.value);
+      const badge = card.querySelector(".item-quantity");
+      if (badge) badge.textContent = `x${amount(entry.quantity)}`;
+      updateStagingSummary();
+    };
+    const shortcuts = node("div", "quantity-shortcuts");
+    for (const increment of [10, 100, 1000, 100000]) {
+      const button = node("button", "secondary", increment >= 1000 ? `+${increment / 1000}K` : `+${increment}`);
+      button.type = "button";
+      button.title = `Add ${amount(increment)} to this staged quantity`;
+      button.disabled = increment >= Number(input.max);
+      button.onclick = () => {
+        if (busy) return;
+        const quantity = entry.quantity + increment;
+        if (!Number.isSafeInteger(quantity) || quantity > Number(input.max)) { notify(`Maximum quantity: ${amount(Number(input.max))}.`); return; }
+        entry.quantity = quantity;
+        renderStaging();
+      };
+      shortcuts.append(button);
+    }
+    const remove = node("button", "quiet danger", "Remove");
+    remove.type = "button";
+    remove.onclick = () => { if (!busy) { stagedItems.delete(id); renderStaging(); } };
+    card.append(label, input, shortcuts, remove);
+    grid.append(card);
+  }
+  for (let index = stagedItems.size; index < Math.max(12, Math.ceil(stagedItems.size / 4) * 4); index++) {
+    const empty = node("div", "staging-empty");
+    empty.setAttribute("aria-hidden", "true");
+    grid.append(empty);
+  }
+  updateStagingSummary();
+}
+
+function renderWorkshop() {
+  const character = inventoryData?.character;
+  for (const selector of ["#workshop-character", "#progression-character"]) {
+    renderSelect(selector, (inventoryData?.characters ?? []).map((entry) => ({
+      id: entry.id, name: `${entry.name} / ${entry.gear} / level ${entry.level}`,
+    })), character?.id, character ? null : "Choose a profile with a game character");
+    $(selector).disabled = !character;
+  }
+  $("#workshop-status").textContent = character
+    ? `Delivering to ${character.name}. ${inventoryEditorBlocker() || "Offline editing is ready; full-account checkpoints protect every change."}`
+    : "Reading account characters. Select a prepared local profile with a game character.";
+  if (character) {
+    const context = `${state.selected_pilot}:${character.id}`;
+    if (stagingContext && stagingContext !== context && stagedItems.size) {
+      stagedItems.clear();
+      notify("Staging cleared because the delivery character changed.");
+    }
+    stagingContext = context;
+  }
+  renderStaging();
+  renderWallet(character);
+  renderWorkshopCargo();
+  renderInventoryEditorState();
+}
+
+function renderWallet(character) {
+  const target = $("#wallet-controls");
+  target.replaceChildren();
+  if (!character) return;
+  const context = `${state.selected_pilot}:${character.id}`;
+  if (walletContext && walletContext !== context) {
+    if (walletDrafts.size) notify("Pending currency amounts cleared because the delivery character changed.");
+    walletDrafts.clear();
+  }
+  walletContext = context;
+  for (const [key, label, shared] of [["spi", "SPI", false], ["cash", "Credits", true],
+    ["mileage", "Mileage", true], ["war_points", "War Points", false], ["racing_points", "Racing Points", false]]) {
+    const form = node("form", "card wallet-card");
+    form.append(node("span", "eyebrow", shared ? "SHARED ACCOUNT WALLET" : character.name.toUpperCase()),
+      node("h3", "", label), node("strong", "wallet-current", amount(character[key])));
+    const input = node("input");
+    input.id = `wallet-${key}`; input.type = "number"; input.min = "0"; input.max = "2000000000";
+    input.step = "1"; input.required = true; input.value = walletDrafts.get(key) ?? "0";
+    const caption = node("label", "", "Pending amount to set / add");
+    caption.htmlFor = input.id;
+    const slider = node("input");
+    slider.type = "range"; slider.min = input.min; slider.max = input.max; slider.step = "1"; slider.value = input.value;
+    slider.setAttribute("aria-label", `${label} amount slider`);
+    const preview = node("p", "hint wallet-preview");
+    const updateDraft = () => {
+      if (input.value === "0") walletDrafts.delete(key);
+      else walletDrafts.set(key, input.value);
+      slider.value = input.value;
+      const value = Number(input.value);
+      preview.textContent = input.value !== "" && Number.isSafeInteger(value) && value >= 0 && value <= 2000000000
+        ? `After Add: ${amount(character[key] + value)} / after Set: ${amount(value)}. Not saved yet.`
+        : "Enter a whole pending amount from 0 to 2,000,000,000.";
+    };
+    slider.oninput = () => { input.value = slider.value; updateDraft(); };
+    input.oninput = updateDraft;
+    const edit = (operation, value) => perform(async () => {
+      const blocker = inventoryEditorBlocker() || inventoryViewBlocker();
+      if (blocker) throw new Error(blocker);
+      if (!state.api_features?.includes("wallet-editor")) throw new Error("Restart the dashboard to load character-aware wallets.");
+      if (inventoryData.character.id !== character.id) throw new Error("The selected character changed. Refresh balances.");
+      await action("wallet.edit", {profile_id: state.selected_pilot, character_id: character.id,
+        currency: key, operation, value, ...(operation === "set" ? {expected: character[key]} : {})});
+      walletDrafts.delete(key);
+      await loadInventory();
+      notify(`${label} ${operation === "add" ? "granted" : "set"} and account checkpoint saved.`);
+    });
+    const controls = node("div", "quick-links");
+    const set = node("button", "secondary", "Set balance");
+    set.type = "submit";
+    const add = node("button", "secondary", "Add amount");
+    add.type = "button";
+    add.onclick = () => { if (form.reportValidity()) edit("add", Number(input.value)); };
+    controls.append(set, add);
+    const shortcuts = node("div", "quantity-shortcuts");
+    for (const value of [10, 100, 1000, 100000]) {
+      const button = node("button", "secondary", `+${amount(value)}`);
+      button.type = "button";
+      button.title = `Stage ${amount(value)}; save once with Add amount or Set balance`;
+      button.onclick = () => {
+        if (!form.reportValidity()) return;
+        const next = Number(input.value) + value;
+        if (next > 2000000000) { notify("The pending amount cannot exceed 2,000,000,000."); return; }
+        input.value = next;
+        updateDraft();
+      };
+      shortcuts.append(button);
+    }
+    form.onsubmit = (event) => { event.preventDefault(); edit("set", Number(input.value)); };
+    form.append(caption, slider, input, shortcuts, preview, controls);
+    updateDraft();
+    target.append(form);
   }
 }
+
+async function loadProgression() {
+  const generation = ++progressionRequest;
+  const context = `${state.selected_pilot}:${inventoryData?.character.id}`;
+  progressionData = null;
+  $("#progression-fields").disabled = true;
+  $("#progression-stats").replaceChildren();
+  $("#progression-status").textContent = "Reading saved character statistics...";
+  try {
+    if (!state.api_features?.includes("gear-progression")) throw new Error("Restart the dashboard to load native progression editing.");
+    const data = await request(`/api/progression?character_id=${inventoryData.character.id}`);
+    if (generation !== progressionRequest || context !== `${state.selected_pilot}:${inventoryData?.character.id}`) return;
+    progressionData = data;
+    const character = data.character;
+    $("#progression-level").min = data.levels[0].level;
+    $("#progression-level").max = data.levels.at(-1).level;
+    $("#progression-level").value = character.level;
+    $("#progression-points").max = "255";
+    $("#progression-points").value = "0";
+    for (const [key, label] of [["level", "Current level"], ["max_level", "Highest level reached"],
+      ["experience", "Total experience"], ["bonus_points", "Unspent upgrade points"],
+      ["bonus_total", "Extra reset-credit points"], ["attack", "Attack"], ["defense", "Defense"],
+      ["fuel", "Fuel stat"], ["soul", "Spirit stat"], ["shield", "Shield stat"], ["dodge", "Evasion"],
+      ["hp", "Saved maximum HP"], ["current_hp", "Current HP"], ["dp", "Saved maximum shield"],
+      ["current_dp", "Current shield"], ["sp", "Maximum skill SP"], ["current_sp", "Current skill SP"],
+      ["ep", "Maximum fuel EP"], ["current_ep", "Current fuel EP"]]) {
+      const card = node("div", "progression-stat");
+      card.append(node("span", "hint", label), node("strong", "", amount(character[key])));
+      $("#progression-stats").append(card);
+    }
+    $("#progression-rules").textContent = "Native levels 1-120 award 1 unspent upgrade point per level. "
+      + "This build does not automatically distribute points into the six stats. XP is set to the target level's start. "
+      + "Lowering level removes corresponding unspent points (to zero); spent stats are not refunded or erased. "
+      + "Extra grants also increase native reset credit. The native byte/reset budget is checked before saving; equipment-derived pools are rebuilt at login.";
+    $("#progression-status").textContent = `${character.name}: last saved database values. ${inventoryEditorBlocker() || "Ready for a protected offline edit."}`;
+    $("#progression-fields").disabled = Boolean(inventoryEditorBlocker());
+  } catch (error) {
+    if (generation === progressionRequest) $("#progression-status").textContent = `Progression unavailable: ${error.message}`;
+  }
+}
+
+$("#progression-form").onsubmit = (event) => {
+  event.preventDefault();
+  if (!progressionData) return;
+  const character = progressionData.character;
+  perform(async () => {
+    const blocker = inventoryEditorBlocker();
+    if (blocker) throw new Error(blocker);
+    if (character.id !== inventoryData?.character.id) throw new Error("The selected character changed. Refresh progression.");
+    await action("progression.edit", {profile_id: state.selected_pilot, character_id: character.id,
+      level: Number($("#progression-level").value), bonus_points: Number($("#progression-points").value),
+      expected_revision: character.revision});
+    await loadInventory();
+    notify("Progression saved and full-account checkpoint recorded.");
+  });
+};
+
+for (const selector of ["#workshop-character", "#progression-character"]) {
+  $(selector).onchange = () => {
+    if (busy) { $(selector).value = inventoryData?.character.id ?? ""; return; }
+    inventoryCharacterId = Number($(selector).value);
+    loadInventory();
+  };
+}
+$("#refresh-workshop").onclick = loadInventory;
+$("#staging-clear").onclick = () => { if (!busy) { stagedItems.clear(); renderStaging(); } };
 
 function selectInventoryItem(item) {
   if (!inventoryEditorAvailable() || item.editable !== true) return;
@@ -1414,46 +1850,56 @@ for (const [kind, label] of Object.entries(itemTypes)) {
 }
 $("#item-catalogue-form").onsubmit = (event) => {
   event.preventDefault();
+  const filters = new URLSearchParams({q: $("#item-catalogue-search").value.trim()});
+  for (const [key, selector] of [["kind", "#item-catalogue-type"], ["max_level", "#item-catalogue-level"]]) {
+    if ($(selector).value !== "") filters.set(key, $(selector).value);
+  }
+  loadCataloguePage(filters, 0);
+};
+$("#item-catalogue-previous").onclick = () => loadCataloguePage(catalogueFilters, catalogueOffset - 50);
+$("#item-catalogue-next").onclick = () => loadCataloguePage(catalogueFilters, catalogueOffset + 50);
+
+function loadCataloguePage(filters, offset) {
+  if (busy || !filters || offset < 0) return;
   const generation = ++catalogueRequest;
   perform(async () => {
-    const filters = new URLSearchParams({q: $("#item-catalogue-search").value.trim()});
-    for (const [key, selector] of [["kind", "#item-catalogue-type"], ["max_level", "#item-catalogue-level"]]) {
-      if ($(selector).value !== "") filters.set(key, $(selector).value);
+    if (offset && !state.api_features?.includes("catalogue-pagination")) {
+      throw new Error("Restart the dashboard after stopping the game session to load catalogue pagination.");
     }
-    const result = await request(`/api/item-catalogue?${filters}`);
+    const parameters = new URLSearchParams(filters);
+    if (offset) parameters.set("offset", offset);
+    const result = await request(`/api/item-catalogue?${parameters}`);
     if (generation !== catalogueRequest) return;
-    catalogueSelection = null;
-    $("#inventory-add-form").hidden = true;
+    catalogueFilters = new URLSearchParams(filters);
+    catalogueOffset = offset;
     $("#item-catalogue-results").replaceChildren();
-    $("#item-catalogue-status").textContent = result.truncated
-      ? "Showing the first 50 matches. Refine the name or enter an exact item number."
-      : `${result.items.length} matching items.`;
+    $("#item-catalogue-status").textContent = result.items.length
+      ? `Showing items ${offset + 1}-${offset + result.items.length}.${result.truncated ? " More results on the next page." : ""}`
+      : "No matching items.";
+    $("#item-catalogue-pagination").hidden = !offset && !result.truncated;
+    $("#item-catalogue-page").textContent = `Page ${offset / 50 + 1}`;
+    $("#item-catalogue-previous").disabled = offset === 0;
+    $("#item-catalogue-next").disabled = !result.truncated;
     for (const item of result.items) {
-      const button = node("button", "secondary",
-        `${item.name} / #${item.item_id} / ${itemType(item.kind)} / level ${item.required_level}`);
-      button.type = "button";
-      button.setAttribute("aria-pressed", "false");
-      attachItemDetails(button, item);
-      button.onclick = () => {
-        catalogueSelection = item;
-        for (const other of $("#item-catalogue-results").children) other.setAttribute("aria-pressed", String(other === button));
-        renderNativeItemText($("#inventory-add-selection"), `${item.name} (#${item.item_id}). ${item.description || ""}`);
-        $("#inventory-add-quantity").value = 1;
-        $("#inventory-add-quantity").max = item.countable ? 2000000000 : 1;
-        $("#inventory-add-form").hidden = false;
-        renderInventoryEditorState();
-      };
+      const button = itemTile({...item, quantity: 1});
+      button.classList.add("catalogue-tile");
+      button.append(node("span", "hint", `#${item.item_id} / level ${item.required_level}`));
+      button.setAttribute("aria-label", `Stage ${item.name}`);
+      button.onclick = () => stageItem(item);
       $("#item-catalogue-results").append(button);
     }
   });
-};
+}
 $("#inventory-add-form").onsubmit = (event) => {
   event.preventDefault();
-  if (!catalogueSelection) return;
-  perform(() => editInventory({
-    operation: "add", item_id: catalogueSelection.item_id,
-    quantity: Number($("#inventory-add-quantity").value),
-  }));
+  if (!stagedItems.size) return;
+  const items = [...stagedItems.values()].map(({item, quantity}) => ({item_id: item.item_id, quantity}));
+  perform(async () => {
+    if (!state.api_features?.includes("inventory-batch")) throw new Error("Restart the dashboard to load atomic cargo manifests.");
+    await editInventory({operation: "batch", items});
+    stagedItems.clear();
+    renderStaging();
+  });
 };
 $("#inventory-edit-form").onsubmit = (event) => {
   event.preventDefault();
@@ -1476,9 +1922,6 @@ $("#inventory-edit-cancel").onclick = () => {
 
 $("#inventory-search").oninput = renderInventoryItems;
 $("#inventory-type").onchange = renderInventoryItems;
-for (const view of ["list", "gallery"]) {
-  $(`#inventory-${view}-view`).onclick = () => { inventoryView = view; renderInventoryItems(); };
-}
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") $("#inventory-tooltip").hidden = true;
 });
@@ -1509,12 +1952,6 @@ $("#display-form").onsubmit = (event) => {
   });
 };
 
-$("#pilot-wallet").addEventListener("input", (event) => {
-  if (event.target.dataset.balance) {
-    $("#pilot-form").elements.namedItem(event.target.dataset.balance).value = event.target.value;
-  }
-  syncBalanceSliders();
-});
 $("#pilot-form").onsubmit = (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1523,17 +1960,10 @@ $("#pilot-form").onsubmit = (event) => {
   if (!editing) delete payload.id;
   payload.pilot_face = Number(payload.pilot_face);
   if (pilotPictures && !pilotPictures.portraits.some((portrait) => portrait.face === payload.pilot_face)) delete payload.pilot_face;
-  if (!$("#pilot-wallet").disabled) {
-    payload.balances = {};
-    for (const key of ["spi", "cash", "mileage", "war_points", "racing_points"]) {
-      payload.balances[key] = Number(payload[key]);
-      delete payload[key];
-    }
-  }
   perform(async () => {
     await action("pilot.save", payload);
     fillPilot(null);
-    notify(editing ? "Pilot and balances saved. Changes apply on next login." : "Profile created. Use Create game pilot to create its character.");
+    notify(editing ? "Pilot profile saved. Changes apply on next login." : "Profile created. Prepare its game identity before launching.");
   });
 };
 $("#new-pilot").onclick = () => fillPilot(null);

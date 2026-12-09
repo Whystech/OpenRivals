@@ -87,8 +87,7 @@ BEGIN TRY
                 ELSE LTRIM(RTRIM(n.MonsterName)) END,15)),
         Description='Hologram: '+CASE WHEN LEN(LTRIM(RTRIM(n.MonsterName)))=0
                 THEN 'Unnamed creature (source definition has no name)' ELSE LTRIM(RTRIM(n.MonsterName)) END
-            +'. Changes gear appearance (A/B/M/I) for 30 minutes. Model '
-            +CONVERT(varchar(10),n.MonsterID)+'. Model not visually verified.'
+            +'. Changes gear appearance (A/B/M/I) for 30 minutes.'
     FROM dbo.ti_ItemInfo i JOIN #GeneratedCardNames n ON n.ItemNum=i.ItemNum;
 
     ;WITH CanonicalCards AS (

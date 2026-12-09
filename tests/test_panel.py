@@ -456,6 +456,23 @@ class HttpTests(unittest.TestCase):
             self.assertIn("Exit the game", json.loads(body)["error"])
             self.assertEqual(schedule.call_count, 1)
 
+    def test_happy_hour_editor_requires_authenticated_offline_local_servers(self):
+        payload = json.dumps({"key": "happy_plan:0:255"})
+        self.assertEqual(self.request("POST", "/api/events/happy-hour", payload, authenticated=False)[0], 403)
+        with patch.object(self.server, "require_local_database"), \
+                patch.object(self.server, "require_offline") as offline, \
+                patch.object(self.server.servers, "snapshot", return_value={"state": "running"}) as servers, \
+                patch("openrivals.panel.EventCalendar.configure_happy_hour", return_value={"saved": True}) as configure:
+            self.assertEqual(self.request("POST", "/api/events/happy-hour", payload)[0], 400)
+            configure.assert_not_called()
+            servers.return_value = {"state": "stopped"}
+            self.assertEqual(self.request("POST", "/api/events/happy-hour", payload)[0], 200)
+            configure.assert_called_once_with(json.loads(payload))
+            offline.assert_called_once()
+            offline.side_effect = ValidationError("Exit the game first.")
+            self.assertEqual(self.request("POST", "/api/events/happy-hour", payload)[0], 400)
+            self.assertEqual(configure.call_count, 1)
+
     def test_level_reward_regrant_is_authenticated_checkpointed_and_explicitly_targeted(self):
         identifier = self.connect_fake_database()
         self.store.mutate("pilot.save", {"name": "Other", "gear": "A-Gear", "faction": "Undecided"})
@@ -702,17 +719,64 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(status, 503)
             self.assertIn("Inventory was updated", json.loads(content)["error"])
 
+    def test_workshop_and_progression_mutations_require_offline_checkpoints_and_current_pilot(self):
+        identifier = self.connect_fake_database()
+        requests = [
+            ("inventory.edit", {"operation": "batch", "items": [{"item_id": 7029020, "quantity": 3}]}),
+            ("wallet.edit", {"currency": "cash", "operation": "add", "value": 100}),
+            ("progression.edit", {"level": 12, "bonus_points": 2, "expected_revision": "a" * 64}),
+        ]
+        with patch.object(self.server, "require_offline") as offline, \
+                patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.portable_saves, "capture") as capture, \
+                patch("openrivals.panel.Progression") as progression:
+            for action, extra in requests:
+                body = json.dumps({"action": action, "data": {
+                    "profile_id": identifier, "character_id": 43, **extra,
+                }})
+                with self.subTest(action=action):
+                    capture.reset_mock()
+                    self.assertEqual(self.request("POST", "/api/action", body, authenticated=False)[0], 403)
+                    self.assertEqual(self.request("POST", "/api/action", body)[0], 200)
+                    self.assertEqual(capture.call_count, 2)
+                    offline.side_effect = ValidationError("Stop servers first.")
+                    capture.reset_mock()
+                    self.assertEqual(self.request("POST", "/api/action", body)[0], 400)
+                    capture.assert_not_called()
+                    offline.side_effect = None
+            progression.return_value.change.assert_called_once_with(
+                identifier, 43, level=12, bonus_points=2, expected_revision="a" * 64,
+            )
+            self.database.edit_balance.assert_called_once_with(identifier, 43, "cash", "add", 100, None)
+
+    def test_progression_read_validates_query_and_never_uses_an_unauthenticated_request(self):
+        identifier = self.connect_fake_database()
+        with patch("openrivals.panel.Progression") as progression:
+            progression.return_value.read.return_value = {"character": {"id": 43}, "levels": []}
+            status, content = self.request("GET", "/api/progression?character_id=43")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(content)["character"]["id"], 43)
+            progression.return_value.read.assert_called_once_with(identifier, 43)
+            for query in ("character_id=43&character_id=44", "character_id=", "other=1"):
+                self.assertEqual(self.request("GET", "/api/progression?" + query)[0], 400)
+            self.assertEqual(self.request("GET", "/api/progression?character_id=43", authenticated=False)[0], 403)
+
     def test_catalogue_search_requires_authentication_and_local_world(self):
         self.connect_fake_database()
         self.database.query.return_value = [[{"item_id": 7029020, "name": "Capsule", "icon_source": 42}]]
         with patch("openrivals.panel.item_icon", return_value="data:image/png;base64,test"):
-            status, content = self.request("GET", "/api/item-catalogue?q=7029020&kind=35&max_level=12")
+            status, content = self.request("GET", "/api/item-catalogue?q=7029020&kind=35&max_level=12&offset=50")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(content)["items"][0]["item_id"], 7029020)
         self.assertEqual(json.loads(content)["items"][0]["icon"], "data:image/png;base64,test")
+        parameters = {p["name"]: p["value"] for p in self.database.query.call_args.args[2]}
+        self.assertEqual(parameters["@offset"], 50)
         self.assertEqual(self.request("GET", "/api/item-catalogue?q=capsule", authenticated=False)[0], 403)
         self.assertEqual(self.request("GET", "/api/item-catalogue?kind=35&kind=1")[0], 400)
         self.assertEqual(self.request("GET", "/api/item-catalogue?max_level=bad")[0], 400)
+        for offset in ("-1", "abc", "2147483648", "0&offset=50"):
+            with self.subTest(offset=offset):
+                self.assertEqual(self.request("GET", f"/api/item-catalogue?q=capsule&offset={offset}")[0], 400)
 
     def test_unavailable_database_is_explicit_without_breaking_the_panel(self):
         self.connect_fake_database()

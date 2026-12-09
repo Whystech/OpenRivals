@@ -57,7 +57,7 @@
       </div>
     </div>
     <nav class="section-tabs" data-section-group="saves" aria-label="Pilot and save sections" hidden>
-      <a href="#pilots" data-page="pilots">Pilots &amp; profiles</a><a href="#inventory" data-page="inventory">Equipment &amp; inventory</a>
+      <a href="#pilots" data-page="pilots">Pilots &amp; profiles</a><a href="#gears" data-page="gears">Gears &amp; progression</a><a href="#inventory" data-page="inventory">Equipment &amp; inventory</a><a href="#workshop" data-page="workshop">Add items &amp; currency</a>
     </nav>
     <nav class="section-tabs" data-section-group="world" aria-label="World tool sections" hidden>
       <a href="#worlds" data-page="worlds">Worlds &amp; multipliers</a><a href="#map" data-page="map">Live map</a><a href="#economy" data-page="economy">Rewards &amp; economy</a>
@@ -135,8 +135,27 @@
       <article class="card event-happy-card">
         <div class="toolbar"><div><div class="eyebrow">RECURRING BONUSES</div><h2>Happy Hour flight plan</h2></div><span class="badge">WEEKLY</span></div>
         <p class="hint">Weekday times repeat inside each nation's overall event period. The first matching rule wins within a nation; all-nation bonuses can also apply. Native pilot eligibility and level limits still apply.</p>
-        <p class="hint">XP example: native bonus 25 means +2,500% bonus, or 26x base XP from that rule alone. This is not a decimal 2.5%; other eligible bonuses may add to it.</p>
+        <p class="hint">Bonuses below are percentages: +25% XP means 1.25x base XP. The imported +2,500% rule really means 26x base, not 2.5%. All-nation and nation bonuses can stack when their level limits match.</p>
         <div class="event-table-wrap"><table class="event-table"><thead><tr><th>Day / host time</th><th>Nation</th><th>Levels</th><th>XP bonus</th><th>Drop bonus</th><th>SPI / WP bonus</th></tr></thead><tbody id="event-happy-hours"></tbody></table></div>
+        <details class="happy-editor">
+          <summary>Edit Happy Hour bonuses, days and times</summary>
+          <form id="happy-form">
+            <div class="toolbar"><div><label for="happy-plan">Nation / server plan</label><select id="happy-plan"></select></div><button id="happy-reload" class="secondary" type="button">Reload saved plan</button></div>
+            <p class="hint">Only this plan changes. Other nation plans may still grant bonuses. Pick weekly days and time windows inside a finite overall period. Remove every weekly rule to disable this plan. No values change until you save.</p>
+            <fieldset id="happy-fields" disabled>
+              <legend>Overall activation period / host local time</legend>
+              <div class="happy-rule-grid"><div><label for="happy-start">Starts</label><input id="happy-start" type="datetime-local" step="1" required></div><div><label for="happy-end">Ends</label><input id="happy-end" type="datetime-local" step="1" required></div></div>
+              <div class="event-presets"><button class="secondary" type="button" data-happy-days="7">Next 7 days</button><button class="secondary" type="button" data-happy-days="30">Next 30 days</button></div>
+              <p id="happy-period-warning" class="hint"></p>
+              <div class="toolbar"><h3>Weekly windows</h3><span id="happy-rule-count" class="hint"></span></div>
+              <p class="hint">Times repeat weekly, not permanently. No overnight windows: split those over two days. Times for the same day must not overlap. Percentages are bonuses, not total multipliers.</p>
+              <div class="quick-links"><button id="happy-add-rule" class="secondary" type="button">Add weekly window</button><button id="happy-copy-bonuses" class="secondary" type="button">Use first window's bonuses for all windows</button></div>
+              <div id="happy-rules" class="happy-rules"></div>
+            </fieldset>
+            <p id="happy-save-status" class="hint" role="status"></p>
+            <button id="happy-save" class="primary" type="submit" disabled>Save Happy Hour plan</button>
+          </form>
+        </details>
       </article>
       <div class="section-title"><h2>Event catalogue</h2><span>NATIVE RULES / CUSTOM DATES</span></div>
       <p class="hint">Set a period to replace an event's existing dates, not create duplicate spawns. Previous rows are recorded in SQL history. Variant family names do not repair missing native spawn definitions. Item rewards are listed separately below.</p>
@@ -182,7 +201,7 @@
     </section>
     <section id="page-pilots" class="page" hidden>
       <div class="eyebrow">PILOTS &amp; SAVES</div><h1>Your hangar.</h1>
-      <p class="intro">Choose a pilot, edit its portrait and offline balances, or inspect its equipment. One identity for your local adventure.</p>
+      <p class="intro">Choose a profile, name, portrait and preferred nation. Manage actual characters, equipment and balances in their own tabs.</p>
       <div class="notice">Launcher profiles and real SQL game saves are shown separately below. New game pilots start in the tutorial. File transfers below require the client and servers stopped. Play's Host/Join controls handle automatic remote checkpoints and return to solo.</div>
       <article class="card portable-controls">
         <div class="toolbar"><h2>Portable account checkpoints</h2><button id="export-save" class="secondary" disabled>Checkpoint &amp; export pilot account</button></div>
@@ -207,33 +226,13 @@
           <h2 id="pilot-form-title">Create a profile</h2>
           <input type="hidden" name="id">
           <label for="pilot-name">Pilot name</label><input id="pilot-name" name="name" maxlength="20" pattern="[A-Za-z0-9_\-]+" required placeholder="e.g. Maverick">
-          <label>Preferred gear</label><input id="pilot-gear" name="gear" type="hidden" value="I-Gear">
-          <div id="gear-pictures" class="picture-choices gear-choices" role="group" aria-label="Gear class pictures"></div>
+          <input id="pilot-gear" name="gear" type="hidden" value="I-Gear">
           <label for="pilot-faction">Preferred nation</label><select id="pilot-faction" name="faction"><option>Undecided</option><option>BCU</option><option>ANI</option></select>
           <label>Pilot portrait (sets gender)</label><input id="pilot-gender" name="gender" type="hidden" value="Male">
           <input id="pilot-face" type="hidden" name="pilot_face" value="100">
           <div id="portrait-pictures" class="picture-choices portrait-choices" role="group" aria-label="Pilot portraits"></div>
           <p id="pilot-picture-status" class="hint" role="status">Edit a pilot to load its native pictures.</p>
-          <fieldset id="pilot-wallet" hidden disabled>
-            <legend>Saved balances</legend>
-            <label for="pilot-spi">SPI</label>
-            <input id="pilot-spi-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="spi" aria-label="SPI slider" aria-controls="pilot-spi">
-            <input id="pilot-spi" name="spi" type="number" min="0" max="2000000000" step="1" required>
-            <label for="pilot-cash">Credits</label>
-            <input id="pilot-cash-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="cash" aria-label="Credits slider" aria-controls="pilot-cash">
-            <input id="pilot-cash" name="cash" type="number" min="0" max="2000000000" step="1" required>
-            <label for="pilot-mileage">Mileage points</label>
-            <input id="pilot-mileage-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="mileage" aria-label="Mileage points slider" aria-controls="pilot-mileage">
-            <input id="pilot-mileage" name="mileage" type="number" min="0" max="2000000000" step="1" required>
-            <label for="pilot-war_points">War Points</label>
-            <input id="pilot-war_points-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="war_points" aria-label="War Points slider" aria-controls="pilot-war_points">
-            <input id="pilot-war_points" name="war_points" type="number" min="0" max="2000000000" step="1" required>
-            <label for="pilot-racing_points">Racing Points</label>
-            <input id="pilot-racing_points-slider" type="range" min="0" max="2000000000" step="1" value="0" data-balance="racing_points" aria-label="Racing Points slider" aria-controls="pilot-racing_points">
-            <input id="pilot-racing_points" name="racing_points" type="number" min="0" max="2000000000" step="1" required>
-            <p class="hint">Offline saves only. All five balances support whole numbers from 0 to 2,000,000,000; type an exact amount or use its slider. Credits and mileage belong to the account; SPI, War Points and Racing Points belong to this pilot. Mileage is a separate local wallet, not web points or war points. The publisher's web-only Suba Shop is not included.</p>
-          </fieldset>
-          <p class="hint">Existing game pilots: name and gender apply on next login; exit the game first. Preferred gear/nation remain launcher preferences, not gear conversions or nation changes.</p>
+          <p class="hint">Name and portrait changes apply on next login; exit the game first. Preferred nation is a launcher preference, not an in-game nation change. Profile editing never changes a character's gear class.</p>
           <button id="save-pilot" class="primary" type="submit">Create profile</button>
           <button id="new-pilot" class="quiet" type="button" hidden>Cancel / new profile</button>
         </form>
@@ -335,18 +334,86 @@
       <article class="card">
         <div class="toolbar"><h2 id="map-title">Selected pilot's map</h2><button id="refresh-map" class="secondary" type="button">Refresh map</button></div>
         <div class="map-controls">
-          <label class="inline-check"><input id="map-follow" type="checkbox" checked> Follow selected pilot</label>
+          <label class="inline-check"><input id="map-follow" type="checkbox" checked> Follow pilots</label>
           <label class="inline-check"><input id="map-auto" type="checkbox" checked> Update every 5 seconds</label>
           <div><label for="map-id">Map</label><select id="map-id" disabled><option value="">Loading map names...</option></select></div>
           <div><label for="map-channel">Internal channel</label><input id="map-channel" type="number" min="0" max="65534" step="1" value="0" disabled></div>
         </div>
         <p id="map-status" class="hint" role="status">Open this page to load live tracking.</p>
-        <div class="map-summary"><strong id="map-count">NPC count: unavailable</strong><span>Red: NPCs / monsters</span><span class="map-pilot-key">Cyan: selected pilot</span></div>
+        <div class="map-summary"><strong id="map-count">NPC count: unavailable</strong><span>Red: NPCs / monsters</span><span class="map-pilot-key">Cyan: online pilots</span><span class="map-selected-key">Gold circle: selected NPC</span></div>
         <div class="map-viewport">
           <canvas id="world-map" width="1000" height="700" aria-label="Top-down live monster map"></canvas>
           <div id="map-tooltip" class="map-tooltip" hidden></div>
         </div>
-        <p class="hint">Top-down X/Z coordinates; altitude is not shown. Hover a dot for its monster name, type, runtime index and position. Counts are live entities, not spawn capacity. Manual mode can inspect another map/channel; the pilot marker is shown only when the selected pilot is there.</p>
+        <div class="toolbar map-roster-heading"><h2>NPCs on this map</h2><span id="map-selection-status" class="hint">Select an NPC to mark it in gold.</span></div>
+        <label for="map-npc-search">Filter NPCs</label><input id="map-npc-search" type="search" placeholder="Name, type or runtime index">
+        <div id="map-npc-list" class="map-npc-list" role="group" aria-label="Live NPCs and health"></div>
+        <p class="hint">Top-down X/Z coordinates; altitude is not shown. Follow pilots prefers the selected profile's online character, otherwise follows an online pilot, including other gear slots. Cyan markers show every online pilot on that map/channel. Manual mode can inspect another map. Hover an NPC or select its health row below to inspect it. Counts are live entities, not spawn capacity.</p>
+      </article>
+    </section>
+    <section id="page-workshop" class="page" hidden>
+      <div class="eyebrow">PILOTS &amp; SAVES / SUPPLY WORKSHOP</div><h1>Add items &amp; currency</h1>
+      <p class="intro">Build a cargo manifest, fine-tune each quantity, then deliver everything in one protected transaction.</p>
+      <article class="card workshop-target">
+        <div><label for="workshop-character">Deliver to account character</label><select id="workshop-character" disabled><option>Loading account characters...</option></select></div>
+        <button id="refresh-workshop" class="secondary" type="button">Refresh saved data</button>
+        <p id="workshop-status" class="hint" role="status">Reading account inventory...</p>
+      </article>
+      <div class="workshop-layout">
+        <article class="card">
+          <div class="section-title"><h2>Item catalogue</h2><span>CLICK TO STAGE</span></div>
+          <form id="item-catalogue-form" class="inventory-tools">
+            <label for="item-catalogue-search">Item name or number</label><input id="item-catalogue-search" type="search" maxlength="80" placeholder="Hologram, capsule, weapon name, or item ID">
+            <label for="item-catalogue-type">Item type</label><select id="item-catalogue-type"><option value="">All item types</option></select>
+            <label for="item-catalogue-level">Maximum required level</label><input id="item-catalogue-level" type="number" min="1" max="255" step="1" placeholder="Any level">
+            <button type="submit" class="secondary">Search catalogue</button>
+          </form>
+          <p id="item-catalogue-status" class="hint" role="status">Search to browse matching item icons. Click a result to put it in the staging grid.</p>
+          <nav id="item-catalogue-pagination" class="quick-links" aria-label="Item catalogue pages" hidden>
+            <button id="item-catalogue-previous" class="secondary" type="button" disabled>Previous page</button>
+            <span id="item-catalogue-page" class="hint">Page 1</span>
+            <button id="item-catalogue-next" class="secondary" type="button" disabled>Next page</button>
+          </nav>
+          <div id="item-catalogue-results" class="catalogue-results"></div>
+        </article>
+        <form id="inventory-add-form" class="card cargo-manifest">
+          <div class="section-title"><h2>Cargo staging</h2><span id="staging-count">EMPTY MANIFEST</span></div>
+          <p class="hint">Nothing is granted until you press Add to cargo. Equipment quantities create separate pieces, not a stack. Your entire account is checkpointed before and after.</p>
+          <div id="staging-items" class="staging-grid"></div>
+          <p id="staging-summary" class="hint" role="status"></p>
+          <fieldset id="inventory-add-fields" disabled>
+            <legend>Deliver manifest</legend>
+            <div class="quick-links"><button id="staging-submit" type="submit" class="primary" disabled>Add to cargo</button><button id="staging-clear" type="button" class="secondary">Clear staging</button></div>
+          </fieldset>
+          <p id="inventory-add-status" class="hint" role="status"></p>
+        </form>
+      </div>
+      <div class="section-title"><h2>Currency workshop</h2><span>EXACT AMOUNTS / QUICK GRANTS</span></div>
+      <p class="hint">Quick + buttons only build a pending amount. Press Add amount or Set balance once to save it. Credits and mileage are account-shared; SPI, War Points and Racing Points belong to the selected character. Maximum balance: 2,000,000,000.</p>
+      <div id="wallet-controls" class="wallet-grid"></div>
+      <article class="card workshop-cargo">
+        <div class="section-title"><h2>Current cargo</h2><span>SAVED INVENTORY</span></div>
+        <div id="workshop-capacity" class="cargo-capacity" role="status"></div>
+        <p class="hint">Compact, read-only cargo preview. Dashed cells are free editor slots. Open Equipment &amp; inventory to select and edit an item.</p>
+        <div id="workshop-cargo" class="cargo-grid cargo-grid-mini"></div>
+      </article>
+    </section>
+    <section id="page-gears" class="page" hidden>
+      <div class="eyebrow">PILOTS &amp; SAVES / CHARACTER PROGRESSION</div><h1>Gears &amp; progression</h1>
+      <p class="intro">Inspect each actual character's saved stats and adjust its progression using the native game's rules.</p>
+      <article class="card">
+        <label for="progression-character">Account character</label><select id="progression-character" disabled><option>Loading account characters...</option></select>
+        <p id="progression-status" class="hint" role="status">Select a character to inspect progression.</p>
+        <div id="progression-stats" class="progression-stats"></div>
+        <form id="progression-form">
+          <fieldset id="progression-fields" disabled>
+            <legend>Offline progression editor</legend>
+            <label for="progression-level">Character level</label><input id="progression-level" type="number" min="1" max="255" step="1" required>
+            <label for="progression-points">Extra unspent upgrade points to grant</label><input id="progression-points" type="number" min="0" max="32767" step="1" value="0" required>
+            <p id="progression-rules" class="hint"></p>
+            <button type="submit" class="primary">Save progression &amp; checkpoint</button>
+          </fieldset>
+        </form>
       </article>
     </section>
     <section id="page-inventory" class="page" hidden>
@@ -370,30 +437,6 @@
             <p class="hint">Hover, focus or tap an item to inspect it.</p>
           </aside>
           <div class="stack">
-            <article class="card">
-              <h2>Add items</h2>
-              <p class="hint">Search the item catalogue, including hologram cards and capsules. Equipment is added one piece at a time. Skills, pets and SPI are not edited here.</p>
-              <form id="item-catalogue-form" class="inventory-tools">
-                <label for="item-catalogue-search">Item name or number</label>
-                <input id="item-catalogue-search" type="search" maxlength="80" placeholder="Hologram, capsule, weapon name, or item ID">
-                <label for="item-catalogue-type">Item type</label>
-                <select id="item-catalogue-type"><option value="">All item types</option></select>
-                <label for="item-catalogue-level">Maximum required level</label>
-                <input id="item-catalogue-level" type="number" min="1" max="255" step="1" placeholder="Any level">
-                <button type="submit" class="secondary">Search catalogue</button>
-              </form>
-              <p id="item-catalogue-status" class="hint" role="status">Search by name/number or choose filters. Hover or focus a match for a small item picture.</p>
-              <div id="item-catalogue-results" class="catalogue-results"></div>
-              <form id="inventory-add-form" hidden>
-                <fieldset id="inventory-add-fields" disabled>
-                  <p id="inventory-add-selection"></p>
-                  <label for="inventory-add-quantity">Quantity</label>
-                  <input id="inventory-add-quantity" type="number" min="1" max="2000000000" step="1" value="1" required>
-                  <button type="submit">Add to cargo</button>
-                </fieldset>
-                <p id="inventory-add-status" class="hint" role="status"></p>
-              </form>
-            </article>
             <article id="inventory-edit-card" class="card" hidden>
               <h2>Edit cargo stack</h2>
               <p id="inventory-edit-selection"></p>
@@ -413,29 +456,18 @@
               <div id="inventory-equipped" class="equipment-grid"></div>
             </article>
             <article class="card">
-              <div class="inventory-tools">
-                <h2 id="inventory-storage-title">Equipment &amp; cargo</h2>
-                <div role="group" aria-label="Inventory view">
-                  <button id="inventory-list-view" class="secondary" aria-pressed="true">List</button>
-                  <button id="inventory-gallery-view" class="secondary" aria-pressed="false">Gallery</button>
-                </div>
-              </div>
+              <div class="section-title"><h2 id="inventory-storage-title">Cargo</h2><span>SELECT AN ITEM</span></div>
+              <div id="inventory-capacity" class="cargo-capacity" role="status"></div>
               <label for="inventory-storage">Storage compartment</label>
-              <select id="inventory-storage"><option value="cargo">Character equipment &amp; cargo</option><option value="warehouse">Character warehouse (read-only)</option></select>
+              <select id="inventory-storage"><option value="cargo">Character cargo</option><option value="warehouse">Character warehouse (read-only)</option></select>
               <p class="hint">Cargo and equipment belong to this character. Warehouse compartments also retain their character owner; the native warehouse can access other characters' compartments on the same account. They are never merged here.</p>
               <label for="inventory-search">Find an item</label>
               <input id="inventory-search" type="search" placeholder="Search name or item number">
               <label for="inventory-type">Item type</label>
               <select id="inventory-type"><option value="all">All types</option></select>
-              <p class="hint">Green border = equipped.</p>
+              <p class="hint">Select a cargo tile to change its quantity or remove it while offline. Hover or focus any tile for details. Equipped items appear separately above; SPI is in the currency workshop.</p>
               <p id="inventory-count" class="hint" role="status"></p>
-              <div id="inventory-list" class="inventory-table">
-                <table>
-                  <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Enchants</th><th scope="col">Edit</th></tr></thead>
-                  <tbody id="inventory-items"></tbody>
-                </table>
-              </div>
-              <div id="inventory-gallery" class="item-grid" hidden></div>
+              <div id="inventory-gallery" class="cargo-grid"></div>
             </article>
           </div>
         </div>

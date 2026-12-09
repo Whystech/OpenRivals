@@ -1,7 +1,7 @@
 import os
 import unittest
 import uuid
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from openrivals.database import Database, DatabaseError
 from openrivals.inventory import InventoryEditor
@@ -9,6 +9,58 @@ from openrivals.native_names import creature_name, resolve_holograms
 
 
 class InventoryTests(unittest.TestCase):
+    def test_cargo_summary_uses_native_equipped_weight_not_cargo_or_weapon_charges(self):
+        weapon = {"item_id": 1, "wear": 1, "slot": 2, "kind": 0, "weight": 10,
+                  "weight_modifier": -.2, "countable": False, "quantity": 1000}
+        cpu = {"item_id": 2, "wear": 1, "slot": 1, "kind": 26, "weight": 1,
+               "weight_modifier": 0, "countable": False, "fuel_parameters": [2, -10, 5]}
+        armor = {"item_id": 3, "wear": 1, "slot": 5, "kind": 16, "weight": 3,
+                 "weight_modifier": 0, "countable": False, "shape_fuel_bonus": 2}
+        stack = {"item_id": 4, "wear": 1, "slot": 9, "weight": 2, "weight_modifier": .5,
+                 "countable": True, "quantity": 30, "min_trade_quantity": 10}
+        items = [cpu, weapon, armor, stack, {"item_id": 5, "wear": 0, "weight": 99999},
+                 {"item_id": 7000022, "wear": 0, "quantity": 2000000000}]
+        summary = InventoryEditor.summary({"fuel_stat": 3, "level": 12}, items)
+        self.assertEqual((summary["cargo_used"], summary["cargo_limit"], summary["free_slots"]), (1, 56, 55))
+        self.assertEqual(summary["weight"], 21)
+        self.assertEqual(summary["max_weight"], 900)
+        self.assertIsNone(summary["weight_error"])
+
+    def test_saved_load_caps_and_missing_metadata_are_explicit(self):
+        for level, maximum in ((100, 18300), (101, 20700)):
+            self.assertEqual(InventoryEditor.summary({"fuel_stat": 400, "level": level}, [])["max_weight"], maximum)
+        summary = InventoryEditor.summary({"fuel_stat": 3, "level": 12},
+                                          [{"wear": 1, "weight": 5, "weight_modifier": 0, "countable": True,
+                                            "quantity": 10, "min_trade_quantity": 0}])
+        self.assertIsNone(summary["weight"])
+        self.assertIn("invalid native trade quantity", summary["weight_error"])
+
+    def test_hologram_descriptions_hide_model_boilerplate_but_keep_usage_and_extra_identity(self):
+        rows = [{"item_id": identifier, "name": name, "monster_id": 123, "monster_name": "Scout",
+                 "description": "Hologram: Scout. Lasts 30 minutes. Model #123. Model not tested."}
+                for identifier, name in ((10000123, "Old extra card"), (7027810, "[Hologram Card] Scout"))]
+        self.assertEqual([row["description"] for row in resolve_holograms(rows)],
+                         ["Hologram: Scout. Lasts 30 minutes."] * 2)
+        self.assertEqual(rows[0]["name"], "[Hologram Card - Extra] Scout")
+
+    def test_native_markup_is_removed_from_every_item_name_not_only_holograms(self):
+        rows = [{"item_id": 1, "name": "\\aThanksgiving Turkey\\a"},
+                {"item_id": 2, "name": "\\\\yRoasted Turkey\\\\y\x07"}]
+        self.assertEqual([row["name"] for row in resolve_holograms(rows)], ["Thanksgiving Turkey", "Roasted Turkey"])
+
+    def test_staged_manifest_validates_each_entry_before_generating_one_transaction(self):
+        for items in ([], [{}], [{"item_id": 7, "quantity": True}],
+                      [{"item_id": 7, "quantity": 1, "extra": 1}], [{"item_id": 7, "quantity": 1}] * 62):
+            with self.subTest(items=items), self.assertRaises(DatabaseError):
+                InventoryEditor.batch_command("a" * 32, items, character_id=42)
+        _, sql, parameters = InventoryEditor.batch_command(
+            "a" * 32, [{"item_id": 7027810, "quantity": 1000}, {"item_id": 7029020, "quantity": 3}], character_id=42,
+        )
+        self.assertEqual(sql.count("EXEC sys.sp_executesql @script"), 2)
+        self.assertEqual({row["name"]: row["value"] for row in parameters},
+                         {"@profile": "a" * 32, "@target": 42, "@item0": 7027810, "@quantity0": 1000,
+                          "@item1": 7029020, "@quantity1": 3})
+
     def test_full_hologram_names_preserve_native_identity_and_unknowns_are_explicit(self):
         rows = [{"item_id": 12015400, "name": "[Hologram Card - Extra] Egg of  2015400",
                  "monster_id": 2015400, "monster_name": "\\yEgg of Hornian Queen\\y"},
@@ -68,9 +120,41 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(filters=filters), self.assertRaises(DatabaseError):
                 InventoryEditor(database).search("item", **filters)
 
+    def test_catalogue_pages_keep_the_lookahead_out_of_results(self):
+        database = Mock()
+        rows = [{"item_id": number, "name": f"Item {number}"} for number in range(51)]
+        for count, truncated in ((51, True), (50, False), (0, False)):
+            with self.subTest(count=count):
+                database.query.return_value = [rows[:count]]
+                result = InventoryEditor(database).search("item", kind=0, max_level=12, offset=50)
+                self.assertEqual(len(result["items"]), min(count, 50))
+                self.assertEqual(result["truncated"], truncated)
+                parameters = {p["name"]: p["value"] for p in database.query.call_args.args[2]}
+                self.assertEqual(parameters["@offset"], 50)
+                self.assertEqual(parameters["@kind"], 0)
+                self.assertEqual(parameters["@level"], 12)
+        for offset in (-1, True, 1.5, "50", 2147483648):
+            with self.subTest(offset=offset), self.assertRaises(DatabaseError):
+                InventoryEditor(database).search("item", offset=offset)
+
 
 @unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in dedicated local SQL tests")
 class LiveInventoryTests(unittest.TestCase):
+    def test_inventory_read_exposes_native_saved_load_metadata(self):
+        with patch.object(Database, "query", return_value=[[]]) as query:
+            Database().inventory(1)
+        read_sql = query.call_args.args[1]
+        tables = self.execute(
+            "EXEC sys.sp_executesql @read,N'@character int,@storage tinyint',@character,0;",
+            [{"name": "@read", "type": "NVarChar", "size": -1, "value": read_sql}],
+        )
+        self.assertTrue(tables[-1])
+        for item in tables[-1]:
+            self.assertIsInstance(item["weight_modifier"], (int, float))
+            self.assertIn("min_trade_quantity", item)
+            self.assertIn("fuel_8", item)
+            self.assertIn("shape_fuel_bonus", item)
+
     def test_secondary_character_edits_cannot_touch_primary_items(self):
         tables = self.execute("""
             EXEC dbo.atum_CreateCharacter_FromWeb
@@ -163,7 +247,19 @@ class LiveInventoryTests(unittest.TestCase):
             self.assertLessEqual(item["required_level"], 12)
             self.assertIsInstance(item["icon_source"], int)
 
-    def execute(self, body):
+    def test_real_catalogue_pages_are_distinct_and_exact_search_can_end(self):
+        editor = InventoryEditor()
+        first = editor.search("hologram")
+        second = editor.search("hologram", offset=50)
+        self.assertTrue(first["truncated"])
+        self.assertEqual(len(first["items"]), 50)
+        self.assertEqual(len(second["items"]), 50)
+        self.assertTrue({item["item_id"] for item in first["items"]}.isdisjoint(
+            item["item_id"] for item in second["items"]))
+        last = editor.search(str(first["items"][0]["item_id"]), offset=50)
+        self.assertEqual(last, {"items": [], "truncated": False})
+
+    def execute(self, body, extra_parameters=()):
         profile = {
             "id": uuid.uuid4().hex, "name": "ORinv_" + uuid.uuid4().hex[:10],
             "gear": "I-Gear", "faction": "Undecided", "gender": "Male",
@@ -187,8 +283,38 @@ class LiveInventoryTests(unittest.TestCase):
             parameters + [
                 {"name": "@creation", "type": "NVarChar", "size": -1, "value": creation},
                 {"name": "@mutation", "type": "NVarChar", "size": -1, "value": mutation},
-            ],
+            ] + list(extra_parameters),
         )
+
+    def test_manifest_adds_multiple_equipment_pieces_and_rolls_back_every_item_on_failure(self):
+        for second_item, succeeds in ((7029020, True), (7000022, False)):
+            _, batch, _ = InventoryEditor.batch_command(
+                "a" * 32, [{"item_id": 7027810, "quantity": 10}, {"item_id": second_item, "quantity": 3}],
+            )
+            execution = """
+                EXEC sys.sp_executesql @batch,
+                    N'@profile varchar(32),@target int,@item0 int,@quantity0 int,@item1 int,@quantity1 int',
+                    @profile,@character,7027810,10,
+            """ + str(second_item) + ",3;"
+            if succeeds:
+                body = execution + """
+                    SELECT ItemNum AS item_id,COUNT(*) AS pieces,MAX(CurrentCount) AS quantity
+                    FROM dbo.td_Store WHERE Possess=@character AND ItemNum IN (7027810,7029020)
+                    GROUP BY ItemNum ORDER BY ItemNum;
+                """
+            else:
+                body = "BEGIN TRY " + execution + """
+                    THROW 50199,'The manifest should have been rejected.',1;
+                    END TRY BEGIN CATCH IF ERROR_NUMBER()<>50157 THROW; END CATCH;
+                    SELECT COUNT(*) AS remaining FROM dbo.td_Store
+                    WHERE Possess=@character AND ItemNum=7027810;
+                """
+            tables = self.execute(body, [{"name": "@batch", "type": "NVarChar", "size": -1, "value": batch}])
+            if succeeds:
+                self.assertEqual(tables[-1], [{"item_id": 7027810, "pieces": 1, "quantity": 10},
+                                             {"item_id": 7029020, "pieces": 3, "quantity": 1}])
+            else:
+                self.assertEqual(tables[-1], [{"remaining": 0}])
 
     call = """EXEC sys.sp_executesql @mutation,
         N'@profile varchar(32),@operation varchar(10),@item int,@uid bigint,@quantity int,@expected int,
@@ -232,7 +358,7 @@ class LiveInventoryTests(unittest.TestCase):
             ("UPDATE dbo.td_Store SET Possess=@character+1 WHERE UniqueNumber=@uid;", "remove", "NULL", "NULL", 3, 50154),
             ("UPDATE atum2_db_account.dbo.td_Account SET ConnectingServerGroupID=1 WHERE AccountUniqueNumber=@owner;",
              "remove", "NULL", "NULL", 3, 50152),
-            ("", "add", 7029020, 2, "NULL", 50159),
+            ("", "add", 7029020, 62, "NULL", 50159),
             ("", "add", 7000022, 1, "NULL", 50157),
             ("WHILE (SELECT COUNT(*) FROM dbo.td_Store WHERE Possess=@character AND ItemStorage=0)<61 BEGIN "
              + self.call.format(operation="'add'", item=7027810, uid="NULL", quantity=1, expected="NULL")

@@ -47,8 +47,13 @@ or forward any router ports to play solo.
 Keep the dashboard open while playing. Exit the game normally before stopping
 its servers or closing the dashboard.
 
-**Rate presets are not implemented:** XP, drop and SPI multiplier presets are
-saved settings only; they do not affect gameplay. The separate NPC population
+**Rate presets are not implemented:** the general XP, drop and SPI multiplier
+presets are saved settings only; they do not affect gameplay. Use **Events >
+Happy Hour > Edit Happy Hour bonuses, days and times** for working native
+bonus percentages, weekly windows, level limits and finite activation dates.
+Enter `25` for a +25% bonus, not +2,500%. Nation and all-nation plans may stack.
+Save with clients/servers stopped, then start servers to load the settings.
+The separate NPC population
 and respawn controls are implemented and apply after restarting local servers.
 
 ### Stop, restart or recover game servers
@@ -101,9 +106,20 @@ acquire them just because `main` has changed. Both players need an updated build
 ## Saves and updates
 
 Source builds after v0.2.0 include an **offline inventory editor** under
-**Equipment & inventory**: search/add items, change stack quantities or remove
-cargo. Exit the game and stop servers first; edits create portable checkpoints.
-Catalogue searches support item-type/required-level filters and small hover previews.
+**Equipment & inventory** to inspect loadouts and edit/remove cargo stacks.
+**Add items & currency** has an icon catalogue and multi-item staging grid:
+set each quantity or use quick grants, then deliver the whole manifest atomically.
+Currency cards below it support sliders and exact Set/Add amounts. Quick + buttons
+accumulate a pending amount locally; commit once instead of writing on every click.
+Compact cargo grids show saved items, remaining editor slots and equipped weight/capacity.
+Select a cargo tile to edit it; a smaller read-only grid sits below the currencies.
+Exit the game and stop servers first; edits create full-account portable checkpoints.
+
+**Gears & progression** selects actual account characters, shows their saved stats,
+and edits native levels 1-120 or grants extra upgrade points. Native leveling gives
+one unspent point per level; it does not automatically distribute the six stats.
+Downleveling removes corresponding unspent points, not already-purchased stats.
+Native point/reset limits and stale-save checks are enforced.
 
 An account can contain up to **three native characters**. The inventory slot
 selector shows each character's equipment, cargo and warehouse compartment.

@@ -12,6 +12,17 @@ from openrivals.mission_credits import MissionCredits
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_character_wallet_rejects_invalid_edits_before_sql(self):
+        with patch.object(Database, "query") as query:
+            for character, currency, operation, value, expected in (
+                (True, "spi", "add", 10, None), (42, "web_points", "add", 10, None),
+                (42, "cash", "multiply", 10, None), (42, "cash", "set", 10, None),
+                (42, "cash", "add", 2000000001, None), (42, "cash", "add", True, None),
+            ):
+                with self.subTest(currency=currency, value=value), self.assertRaises(DatabaseError):
+                    Database().edit_balance("a" * 32, character, currency, operation, value, expected)
+            query.assert_not_called()
+
     def test_bridge_preserves_parameter_values_and_reports_sql_errors(self):
         parameters = [{"name": "@name", "type": "VarChar", "size": 20, "value": "O'Brien"}]
         result = subprocess.CompletedProcess([], 0, b'{"tables":[{"rows":[{"id":7}]}]}', b"")
@@ -104,6 +115,39 @@ class DatabaseTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in dedicated local SQL integration test")
 class LiveDatabaseTests(unittest.TestCase):
+    def test_selected_character_wallets_add_without_overwriting_other_balances(self):
+        database = Database()
+        database.initialize()
+        profiles = [{"id": uuid.uuid4().hex, "name": "ORbal_" + uuid.uuid4().hex[:10],
+                     "gear": "A-Gear", "faction": "Undecided"} for _ in range(2)]
+        self.addCleanup(self.remove_test_pilots, database, profiles)
+        characters = [database.create_pilot(profile) for profile in profiles]
+        owner = characters[0]
+        account_name = "or" + profiles[0]["id"][:16]
+        rows = database.query("atum2_db_1", """
+            EXEC dbo.atum_CreateCharacter_FromWeb
+                @i_AccName=@account,@i_CharName=@name,@i_UnitKind=1,@i_PilotFace=100;
+            SELECT UniqueNumber AS id FROM dbo.td_Character WHERE CharacterName=@name;
+        """, [{"name": "@account", "type": "VarChar", "size": 20, "value": account_name},
+              {"name": "@name", "type": "VarChar", "size": 20, "value": "ORsib_" + uuid.uuid4().hex[:10]}])
+        sibling = rows[-1][0]["id"]
+        before = {row["id"]: row for row in database.characters()}
+        for key in ("spi", "war_points", "racing_points", "cash", "mileage"):
+            database.edit_balance(profiles[0]["id"], sibling, key, "add", 100)
+        after = {row["id"]: row for row in database.characters()}
+        for key in ("spi", "war_points", "racing_points"):
+            self.assertEqual(after[sibling][key], before[sibling][key] + 100)
+            self.assertEqual(after[owner["id"]][key], before[owner["id"]][key])
+        for key in ("cash", "mileage"):
+            self.assertEqual(after[sibling][key], before[sibling][key] + 100)
+            self.assertEqual(after[owner["id"]][key], before[owner["id"]][key] + 100)
+        with self.assertLogs("openrivals", "WARNING"), self.assertRaisesRegex(DatabaseError, "changed"):
+            database.edit_balance(profiles[0]["id"], sibling, "cash", "set", 0, before[sibling]["cash"])
+        with self.assertLogs("openrivals", "WARNING"), self.assertRaisesRegex(DatabaseError, "not on"):
+            database.edit_balance(profiles[0]["id"], characters[1]["id"], "cash", "add", 100)
+        self.assertEqual(next(row for row in database.characters() if row["id"] == characters[1]["id"]),
+                         before[characters[1]["id"]])
+
     def test_native_cash_adapter_returns_three_columns_and_debits_only_once(self):
         database = Database()
         database.initialize()
@@ -376,16 +420,15 @@ class LiveDatabaseTests(unittest.TestCase):
                     SELECT AccountUniqueNumber FROM atum2_db_account.dbo.td_Account
                     WHERE AccountName=@account
                 );
-                DECLARE @character_id int=(
-                    SELECT CharacterUniqueNumber FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile
-                );
+                DECLARE @characters TABLE(id int PRIMARY KEY);
+                INSERT @characters SELECT UniqueNumber FROM dbo.td_Character WHERE AccountUniqueNumber=@account_id;
                 DELETE FROM dbo.td_Store WHERE AccountUniqueNumber=@account_id;
-                DELETE FROM dbo.td_StoreSkill WHERE Possess=@character_id;
-                DELETE FROM dbo.td_CharacterQuest WHERE CharacterUniqueNumber=@character_id;
-                DELETE FROM dbo.OpenRivalsMissionCreditAward WHERE CharacterUniqueNumber=@character_id;
+                DELETE FROM dbo.td_StoreSkill WHERE Possess IN (SELECT id FROM @characters);
+                DELETE FROM dbo.td_CharacterQuest WHERE CharacterUniqueNumber IN (SELECT id FROM @characters);
+                DELETE FROM dbo.OpenRivalsMissionCreditAward WHERE CharacterUniqueNumber IN (SELECT id FROM @characters);
                 DELETE FROM dbo.OpenRivalsMissionCreditWallet WHERE AccountUniqueNumber=@account_id;
                 DELETE FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile;
-                DELETE FROM dbo.td_Character WHERE UniqueNumber=@character_id AND AccountUniqueNumber=@account_id;
+                DELETE FROM dbo.td_Character WHERE AccountUniqueNumber=@account_id;
                 DELETE FROM atum2_db_account.dbo.td_Account WHERE AccountUniqueNumber=@account_id;
                 COMMIT;
                 """,

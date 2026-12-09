@@ -55,6 +55,40 @@ static void CheckSnapshot(unsigned int total, uint16_t status = 0)
 
 int main()
 {
+    for (unsigned int total : {0u, 1u, 33u, 34u, 65535u})
+    {
+        std::vector<OpenRivalsMapMonitorEntity> entities(total);
+        for (unsigned int i = 0; i < total; ++i)
+        {
+            entities[i] = {};
+            entities[i].runtime_index = i + 1;
+            entities[i].kind = i % 2 ? 2000100 : 0;
+            entities[i].hp = 75;
+            entities[i].max_hp = 100;
+            strcpy_s(entities[i].name, "Fixture");
+        }
+        OpenRivalsMapMonitorHeader snapshot = {};
+        snapshot.total_monsters = static_cast<uint16_t>(total);
+        unsigned int offset = 0, packets = 0;
+        do
+        {
+            char packet[1493];
+            memset(packet, 0x5a, sizeof(packet));
+            const size_t size = OpenRivalsMapMonitorWriteEntities(packet, snapshot,
+                total ? &entities[0] : NULL, static_cast<uint16_t>(offset));
+            OpenRivalsMapMonitorHeader header;
+            memcpy(&header, packet + 2, sizeof(header));
+            assert(size == 34u + header.count * 44u && size <= 1492);
+            assert(static_cast<unsigned char>(packet[size]) == 0x5a);
+            assert(static_cast<unsigned char>(packet[0]) == 0xf5);
+            assert(header.count <= 33 && header.offset == offset);
+            if (header.count)
+                assert(memcmp(packet + 34, &entities[offset], header.count * 44u) == 0);
+            offset += header.count;
+            packets++;
+        } while (offset < total);
+        assert(offset == total && packets == (total ? (total + 32) / 33 : 1));
+    }
     CheckSnapshot(0);
     CheckSnapshot(1);
     CheckSnapshot(104);

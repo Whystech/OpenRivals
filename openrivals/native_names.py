@@ -18,7 +18,7 @@ HOLOGRAM_JOINS = """
 
 
 def clean_name(value):
-    return re.sub(r"\\[A-Za-z]", "", value or "").strip()
+    return re.sub(r"\\+[A-Za-z]|[\x00-\x1f]", "", value or "").strip()
 
 
 def creature_name(identifier, name, family_name=None):
@@ -35,6 +35,11 @@ def resolve_holograms(rows):
         if monster is None:
             continue
         row.setdefault("native_name", row["name"])
+        if row.get("description"):
+            row["description"] = re.sub(
+                r"(?:\s+|^)Model(?:\s*#?\s*\d+|\s+not\s+(?:visually\s+)?(?:verified|tested))\.?",
+                "", row["description"], flags=re.IGNORECASE,
+            ).strip()
         resolved = creature_name(
             monster, row.get("monster_name"), row.get("monster_family_name"),
         )
@@ -43,4 +48,6 @@ def resolve_holograms(rows):
         else:
             original = row["native_name"]
             row["name"] = original if resolved.casefold() in clean_name(original).casefold() else f"{original} / {resolved}"
+    for row in rows:
+        row["name"] = clean_name(row.get("name"))
     return rows

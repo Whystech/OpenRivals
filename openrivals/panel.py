@@ -23,6 +23,7 @@ from .runtime import browser_command, diagnose, ipv4_addresses, sql_services
 from .prepare_runtime import PRIVATE, SERVER, RuntimeSetupError
 from .servers import GameServers
 from .map_monitor import MapMonitor
+from .progression import Progression
 from .installation import Installation, InstallationError
 from .portable_saves import PortableSaves
 from .cooperative_runtime import CooperativeRuntime
@@ -106,7 +107,9 @@ class PanelServer(ThreadingHTTPServer):
             "display_modes": list(DISPLAY_MODES),
             "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking",
                              "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer",
-                             "hostname-multiplayer", "inventory-editor", "account-inventory", "server-recovery", "event-calendar", "level-rewards"],
+                             "hostname-multiplayer", "inventory-editor", "account-inventory", "inventory-batch", "catalogue-pagination",
+                             "wallet-editor", "gear-progression", "server-recovery", "event-calendar", "level-rewards",
+                             "happy-hour-editor"],
             "npc_limits": dict(NPC_LIMITS),
             "runtime": runtime,
             "game": game,
@@ -209,6 +212,8 @@ class PanelServer(ThreadingHTTPServer):
             return {"ready": False, "characters": [], "error": str(error)}
 
     def inventory(self, character_id=None):
+        from .inventory import InventoryEditor
+
         state = self.snapshot()
         if not state["game"]["ready"]:
             raise DatabaseError(state["game"]["error"])
@@ -236,6 +241,7 @@ class PanelServer(ThreadingHTTPServer):
             "max_characters": 3,
             "items": items,
             "warehouse": warehouse,
+            "cargo": InventoryEditor.summary(character, items) if character else None,
         }
 
     def add_item_icons(self, items):
@@ -315,6 +321,24 @@ class PanelServer(ThreadingHTTPServer):
         self.portable_saves.require_idle()
         if action == "inventory.edit":
             self.edit_inventory(data)
+            return
+        if action == "wallet.edit":
+            if set(data) - {"profile_id", "character_id", "currency", "operation", "value", "expected"}:
+                raise ValidationError("Unsupported currency edit fields.")
+            identifier = self.require_account_edit(data)
+            self.checkpointed_edit(identifier, lambda: self.database.edit_balance(
+                identifier, data.get("character_id"), data.get("currency"),
+                data.get("operation"), data.get("value"), data.get("expected"),
+            ), "Balance")
+            return
+        if action == "progression.edit":
+            if set(data) != {"profile_id", "character_id", "level", "bonus_points", "expected_revision"}:
+                raise ValidationError("Choose a character, level, point grant and current progression revision.")
+            identifier = self.require_account_edit(data)
+            self.checkpointed_edit(identifier, lambda: Progression(self.database).change(
+                identifier, data["character_id"], level=data["level"], bonus_points=data["bonus_points"],
+                expected_revision=data["expected_revision"],
+            ), "Progression")
             return
         if action == "destruction_auction.save":
             self.require_local_database()
@@ -434,22 +458,43 @@ class PanelServer(ThreadingHTTPServer):
             raise ValidationError("The selected pilot changed. Refresh inventory before editing.")
         if reward is not None and not any(pilot["id"] == identifier for pilot in state["pilots"]):
             raise ValidationError("Choose one of this dashboard's saved pilots.")
-        if set(data)-{"profile_id", "character_id", "operation", "item_id", "item_uid", "quantity", "expected_quantity"}:
+        if set(data)-{"profile_id", "character_id", "operation", "item_id", "item_uid", "quantity", "expected_quantity", "items"}:
             raise ValidationError("Unsupported inventory edit fields.")
-        command = InventoryEditor.command(
-            identifier, data.get("operation"),
-            **{key: value for key, value in data.items() if key not in ("profile_id", "operation")},
-            **({"reward_id": reward["id"], "reward_revision": reward["native_revision"]} if reward else {}),
-        )
+        if data.get("operation") == "batch":
+            if reward or set(data) != {"profile_id", "character_id", "operation", "items"}:
+                raise ValidationError("A staged manifest accepts only a character and its item quantities.")
+            command = InventoryEditor.batch_command(identifier, data["items"], character_id=data["character_id"])
+        else:
+            if "items" in data:
+                raise ValidationError("Staged items require a batch operation.")
+            command = InventoryEditor.command(
+                identifier, data.get("operation"),
+                **{key: value for key, value in data.items() if key not in ("profile_id", "operation")},
+                **({"reward_id": reward["id"], "reward_revision": reward["native_revision"]} if reward else {}),
+            )
+        self.checkpointed_edit(identifier, lambda: self.database.query(*command), "Inventory")
+
+    def require_account_edit(self, data):
+        self.require_local_database()
+        if self.coop.peer_server:
+            raise ValidationError("Stop hosting before editing this account.")
+        self.client.require_recovery_stopped()
+        self.require_offline()
+        identifier = data.get("profile_id")
+        if identifier != self.store.snapshot()["selected_pilot"]:
+            raise ValidationError("The selected pilot changed. Refresh before editing.")
+        return identifier
+
+    def checkpointed_edit(self, identifier, operation, label):
         with self.portable_saves.lock:
             self.portable_saves.capture(identifier)
-            self.database.query(*command)
+            operation()
             try:
                 self.portable_saves.capture(identifier)
             except (DatabaseError, ValidationError, OSError) as error:
                 raise DatabaseError(
-                    f"Inventory was updated, but its new checkpoint failed: {error}. "
-                    "Refresh inventory and export a checkpoint before playing."
+                    f"{label} was updated, but its new checkpoint failed: {error}. "
+                    "Refresh saved data and export a checkpoint before playing."
                 ) from error
 
     def regrant_reward(self, data):
@@ -509,7 +554,7 @@ class PanelServer(ThreadingHTTPServer):
         self.require_local_database()
         return EventCalendar(self.database).status()
 
-    def schedule_event(self, data):
+    def schedule_event(self, data, *, happy_hour=False):
         with self.operation_lock:
             self.require_setup_idle()
             self.coop.away.require_home()
@@ -518,9 +563,10 @@ class PanelServer(ThreadingHTTPServer):
             if self.coop.peer_server:
                 raise ValidationError("Stop hosting before changing event schedules.")
             if self.servers.snapshot()["state"] != "stopped":
-                raise ValidationError("Stop the game servers before saving event dates. Start them afterwards to apply.")
+                raise ValidationError("Stop the game servers before saving event settings. Start them afterwards to apply.")
             self.require_offline()
-            return EventCalendar(self.database).schedule(data)
+            calendar = EventCalendar(self.database)
+            return calendar.configure_happy_hour(data) if happy_hour else calendar.schedule(data)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -592,7 +638,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.authorized():
                     self.server.require_local_database()
                     self.reply(200, self.server.map_monitor.catalogue())
-            elif path == "/api/inventory":
+            elif path in ("/api/inventory", "/api/progression"):
                 if self.authorized():
                     parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                     if set(parameters) - {"character_id"} or any(len(value) != 1 for value in parameters.values()):
@@ -600,20 +646,28 @@ class Handler(BaseHTTPRequestHandler):
                     value = parameters.get("character_id", [None])[0]
                     if value is not None and (not value.isascii() or not value.isdecimal() or len(value) > 10):
                         raise ValidationError("Choose a valid account character.")
-                    self.reply(200, self.server.inventory(int(value) if value is not None else None))
+                    character_id = int(value) if value is not None else None
+                    if path == "/api/progression":
+                        self.server.require_local_database()
+                        self.reply(200, Progression(self.server.database).read(
+                            self.server.store.snapshot()["selected_pilot"], character_id,
+                        ))
+                    else:
+                        self.reply(200, self.server.inventory(character_id))
             elif path == "/api/item-catalogue":
                 if self.authorized():
                     from .inventory import InventoryEditor
 
                     self.server.require_local_database()
                     parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                    if set(parameters)-{"q", "kind", "max_level"} or any(len(value)!=1 for value in parameters.values()):
+                    if set(parameters)-{"q", "kind", "max_level", "offset"} or any(len(value)!=1 for value in parameters.values()):
                         raise ValidationError("Provide one value per item search filter.")
                     filters = {}
-                    for key in ("kind", "max_level"):
+                    for key in ("kind", "max_level", "offset"):
                         if key in parameters:
                             value = parameters[key][0]
-                            if len(value)>3 or not value.isascii() or not value.isdecimal():
+                            if (len(value)>(10 if key == "offset" else 3) or not value.isascii()
+                                    or not value.isdecimal() or (key == "offset" and int(value)>2147483647)):
                                 raise ValidationError("Item filters must be whole numbers.")
                             filters[key] = int(value)
                     result = InventoryEditor(self.server.database).search(parameters.get("q", [""])[0], **filters)
@@ -677,6 +731,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.snapshot())
             elif self.path == "/api/events/schedule":
                 self.reply(200, self.server.schedule_event(payload))
+            elif self.path == "/api/events/happy-hour":
+                self.reply(200, self.server.schedule_event(payload, happy_hour=True))
             elif self.path == "/api/events/regrant":
                 self.reply(200, self.server.regrant_reward(payload))
             elif self.path == "/api/servers/action":

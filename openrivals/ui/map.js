@@ -7,6 +7,7 @@ let mapData;
 let mapCatalogue;
 let mapLoading = false;
 let mapUnavailable = false;
+let selectedMonster = null;
 
 function currentMapContext() {
   const world = state.worlds.find((entry) => entry.id === state.selected_world);
@@ -21,10 +22,12 @@ function syncMapContext() {
     mapContext = context;
     mapGeneration++;
     mapData = null;
+    selectedMonster = null;
     mapUnavailable = false;
     clearTimeout(mapTimer);
     $("#map-tooltip").hidden = true;
     $("#map-count").textContent = "NPC count: unavailable";
+    renderMapNpcs();
     drawWorldMap();
     if (location.hash === "#map") loadWorldMap();
   }
@@ -32,7 +35,7 @@ function syncMapContext() {
 
 function scheduleMapRefresh() {
   clearTimeout(mapTimer);
-  if (!panelClosed && !document.hidden && location.hash === "#map" && $("#map-auto").checked && !mapUnavailable) {
+  if (!panelClosed && !document.hidden && location.hash === "#map" && $("#map-auto").checked) {
     mapTimer = setTimeout(loadWorldMap, 5000);
   }
 }
@@ -62,19 +65,20 @@ async function loadWorldMap() {
     ? "Live tracking requires the updated dashboard backend. Exit the game normally, then close and reopen the dashboard."
     : world.kind !== "local" ? "Select the local world to track its NPCs."
     : state.servers.state !== "running" ? "Start local servers to use live map tracking."
-    : follow && !character ? "Select a pilot with a real game character, or disable Follow selected pilot to inspect a map."
     : "";
   if (unavailable) {
     mapUnavailable = true;
     $("#map-status").textContent = unavailable;
     $("#world-map").classList.add("stale");
+    renderMapNpcs();
+    scheduleMapRefresh();
     return;
   }
   mapUnavailable = false;
   mapLoading = true;
   $("#refresh-map").disabled = true;
   try {
-    const query = new URLSearchParams({character_id: String(character?.id ?? 0)});
+    const query = new URLSearchParams({character_id: String(character?.id ?? 0), pilots: "1"});
     if (!follow) {
       await loadMapCatalogue();
       if (!$("#map-id").value || !$("#map-channel").checkValidity()) {
@@ -89,6 +93,7 @@ async function loadWorldMap() {
       mapUnavailable = true;
       $("#map-status").textContent = data.message;
       $("#world-map").classList.add("stale");
+      renderMapNpcs();
       return;
     }
     await loadMapCatalogue();
@@ -101,8 +106,9 @@ async function loadWorldMap() {
     $("#map-count").textContent = `NPC count: ${data.monsters.length.toLocaleString()}`;
     $("#map-status").textContent = `${new Date(data.sampled_at * 1000).toLocaleTimeString()} snapshot`
       + ` / cached ${data.age_seconds.toFixed(1)}s when fetched / ${data.world_width} \u00d7 ${data.world_height} world units.`
-      + (data.player ? "" : " Selected pilot is not on this map/channel.");
+      + ` ${data.players?.length ?? (data.player ? 1 : 0)} pilot(s) on this map/channel.`;
     $("#world-map").classList.remove("stale");
+    renderMapNpcs();
     drawWorldMap();
   } catch (error) {
     if (generation !== mapGeneration || panelClosed) return;
@@ -112,6 +118,7 @@ async function loadWorldMap() {
     $("#map-count").textContent = mapData ? `Last snapshot: ${mapData.monsters.length.toLocaleString()} NPCs (stale)`
       : "NPC count: unavailable";
     $("#world-map").classList.add("stale");
+    renderMapNpcs();
   } finally {
     mapLoading = false;
     $("#refresh-map").disabled = false;
@@ -170,17 +177,73 @@ function drawWorldMap() {
     context.arc(x, y, 2.4, 0, Math.PI * 2);
   }
   context.fill();
-  if (mapData.player) {
-    const x = left + mapData.player.x * scale;
-    const y = top + height - mapData.player.z * scale;
+  for (const player of mapData.players ?? (mapData.player ? [mapData.player] : [])) {
+    const x = left + player.x * scale;
+    const y = top + height - player.z * scale;
     context.fillStyle = "#73e5ce";
     context.strokeStyle = "#e4ecf4";
     context.beginPath();
     context.arc(x, y, 6, 0, Math.PI * 2);
     context.fill();
     context.stroke();
+    if (player.name) {
+      context.fillStyle = "#b9fff0";
+      context.fillText(player.name, x, y - 12);
+    }
+  }
+  const selected = mapData.monsters.find((monster) => monster.id === selectedMonster?.id && monster.kind === selectedMonster.kind);
+  if (selected) {
+    context.strokeStyle = "#f4c368";
+    context.lineWidth = 3;
+    context.beginPath();
+    context.arc(left + selected.x * scale, top + height - selected.z * scale, 11, 0, Math.PI * 2);
+    context.stroke();
   }
 }
+
+function renderMapNpcs() {
+  const list = $("#map-npc-list");
+  list.classList.toggle("stale", $("#world-map").classList.contains("stale"));
+  const fragment = document.createDocumentFragment();
+  const term = $("#map-npc-search").value.trim().toLowerCase();
+  const monsters = mapData?.monsters ?? [];
+  const selected = monsters.find((entry) => entry.id === selectedMonster?.id && entry.kind === selectedMonster.kind);
+  if (selectedMonster && !selected) {
+    selectedMonster = null;
+    $("#map-selection-status").textContent = "The selected NPC left this snapshot.";
+  } else {
+    $("#map-selection-status").textContent = selected
+      ? `${mapCatalogue.monsters[selected.kind] ?? "Unnamed NPC"} / ${amount(selected.hp)} / ${amount(selected.max_hp)} HP`
+      : "Select an NPC to mark it in gold.";
+  }
+  for (const monster of monsters) {
+    const name = mapCatalogue?.monsters[monster.kind] || "Unnamed NPC";
+    if (!`${name} ${monster.kind} ${monster.id}`.toLowerCase().includes(term)) continue;
+    const button = node("button", "map-npc");
+    button.type = "button";
+    button.dataset.monsterId = monster.id;
+    button.setAttribute("aria-pressed", String(selectedMonster?.id === monster.id && selectedMonster.kind === monster.kind));
+    const caption = node("span");
+    caption.append(node("strong", "", name), node("small", "hint", `Type ${monster.kind} / #${monster.id}`));
+    const health = node("span", "npc-health");
+    health.append(node("span", "", `${amount(monster.hp)} / ${amount(monster.max_hp)} HP`));
+    const bar = node("progress");
+    bar.max = monster.max_hp ?? 1; bar.value = monster.hp ?? 0;
+    bar.setAttribute("aria-label", `${name} health`);
+    health.append(bar);
+    button.append(caption, health);
+    button.onclick = () => {
+      selectedMonster = {id: monster.id, kind: monster.kind};
+      renderMapNpcs();
+      drawWorldMap();
+    };
+    fragment.append(button);
+  }
+  if (!fragment.childNodes.length) fragment.append(node("p", "hint", monsters.length ? "No NPCs match your filter." : "No NPCs in this map snapshot."));
+  list.replaceChildren(fragment);
+}
+
+$("#map-npc-search").oninput = renderMapNpcs;
 
 $("#world-map").onpointermove = (event) => {
   const tooltip = $("#map-tooltip");
@@ -205,6 +268,7 @@ $("#world-map").onpointermove = (event) => {
   if (!nearest) return;
   tooltip.textContent = `${mapCatalogue?.monsters[nearest.kind] ?? "Unknown monster"}`
     + `\nType ${nearest.kind} / index ${nearest.id}\nX ${nearest.x.toFixed(1)}, Z ${nearest.z.toFixed(1)}`
+    + `\nHP ${amount(nearest.hp)} / ${amount(nearest.max_hp)}`
     + (canvas.classList.contains("stale") ? "\nSTALE SNAPSHOT" : "");
   tooltip.style.left = `${Math.max(0, Math.min(event.clientX - bounds.left + 12, bounds.width - 270))}px`;
   tooltip.style.top = `${Math.max(0, event.clientY - bounds.top - 75)}px`;

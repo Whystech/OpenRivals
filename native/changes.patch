@@ -1462,7 +1462,7 @@ index 45fbfba..8ac29c3 100644
  	// end 2014-01-03 by jhseol&bckim, 파괴경매장 - 경매 시작 및 종료
  
 diff --git a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
-index fb78afa..f9e38f9 100644
+index fb78afa..e3a3bf1 100644
 --- a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
 +++ b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
 @@ -4,6 +4,11 @@
@@ -1508,13 +1508,14 @@ index fb78afa..f9e38f9 100644
  	if (pItemWeapon != NULL)
  	{
  		////////////////////////////////////////////////////////////////////////////////
-@@ -8187,6 +8206,15 @@ BOOL CFieldIOCPSocket::OnRecvdPacketFieldServer(const char* pPacket, int nLength
+@@ -8187,6 +8206,16 @@ BOOL CFieldIOCPSocket::OnRecvdPacketFieldServer(const char* pPacket, int nLength
  				}
  			}
  			break;
 +		case T_FM_OPENRIVALS_NATIVE_SAVE:
 +            procRes = Process_FM_OPENRIVALS_NATIVE_SAVE(pPacket, nLength, nBytesUsed);
 +            break;
++		case T_FM_OPENRIVALS_MAP_ENTITIES:
 +		case T_FM_OPENRIVALS_MAP_SNAPSHOT:
 +			if (m_PeerSocketType != ST_MONITOR_SERVER
 +				|| !g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
@@ -1524,7 +1525,7 @@ index fb78afa..f9e38f9 100644
  		case T_FM_GET_MAP_USER_COUNTS:
  			// 2011-11-18 by shcho, 서버다운 프리페어서버다운 제거 처리 - 등록된 IP가 아니면 처리안되도록 한다.
  			if(FALSE==g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
-@@ -32089,12 +32117,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+@@ -32089,12 +32118,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
  	{
  		// 바로 결과 처리한다
  
@@ -1540,7 +1541,7 @@ index fb78afa..f9e38f9 100644
  		{
  			SendErrorMessage(T_FC_QUEST_ACCEPT_QUEST, ERR_PROTOCOL_QUEST_RESULT_PROCESS_FAILED);
  			return RES_BREAK;
-@@ -32106,6 +32135,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+@@ -32106,6 +32136,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
  			QPARAM_DELETE_QUEST *pQDeleteQuest		= new QPARAM_DELETE_QUEST;
  			pQDeleteQuest->CharacterUniqueNumber	= m_character.CharacterUniqueNumber;
  			pQDeleteQuest->QuestIndex				= pFCharQuest->QuestIndex;
@@ -1549,7 +1550,7 @@ index fb78afa..f9e38f9 100644
  			ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_DeleteQuest, this, m_character.AccountUniqueNumber, pQDeleteQuest);
  
  			m_mapQuest.deleteLock(pFCharQuest->QuestIndex);
-@@ -32121,6 +32152,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+@@ -32121,6 +32153,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
  			pQUpdateQuest->QuestIndex				= pFCharQuest->QuestIndex;
  			pQUpdateQuest->QuestState				= pFCharQuest->QuestState;
  			pQUpdateQuest->QuestProgressTimeInSecond	= this->GetTotalPlayTimeInSeconds() - pFCharQuest->QuestPlayTimeStamp;	// 2006-08-31 by cmkwon, 퀘스트 진행 시간 저장
@@ -1558,7 +1559,7 @@ index fb78afa..f9e38f9 100644
  			ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_UpdateQuestState, this, m_character.AccountUniqueNumber, pQUpdateQuest);
  
  			// send log
-@@ -32308,8 +32341,16 @@ BOOL CFieldIOCPSocket::ProcessQuestStartAction(MapIndex_t *o_pWarpMapIndex, BOOL
+@@ -32308,8 +32342,16 @@ BOOL CFieldIOCPSocket::ProcessQuestStartAction(MapIndex_t *o_pWarpMapIndex, BOOL
  }
  
  // 2007-03-06 by cmkwon, 보상경험치를 넘기는 output 인자추가(int *o_pnExpOfCompensation)
@@ -1576,7 +1577,7 @@ index fb78afa..f9e38f9 100644
  	*o_pnExpOfCompensation		= 0;	// 2007-03-06 by cmkwon
  
  	int i = 0;
-@@ -32523,6 +32564,9 @@ BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQ
+@@ -32523,6 +32565,9 @@ BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQ
  // 		}
  // 	}
  
@@ -1586,7 +1587,7 @@ index fb78afa..f9e38f9 100644
  	if (pQuestInfo->EndPayBonusStat > 0)
  	{
  		// 보너스 스탯만 변경함		
-@@ -36937,7 +36981,7 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
+@@ -36937,7 +36982,7 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
  	ITEM_GENERAL *pItemTenderItem = m_ItemManager.GetItemGeneralByItemNumFirstCreateTimeInCharacter(DESTROY_AUCTION_TENDET_ITEM_NUM_LIMITED, ITEM_IN_CHARACTER);
  	// End. 2014-07-04 by bckim, 무료지급 입찰권 속성 변경 
  
@@ -1595,7 +1596,7 @@ index fb78afa..f9e38f9 100644
  	{	// 우선 기간제 입찰권이 있는지 확인 없으면 무제한 입찰권 확인
  		pItemTenderItem = m_ItemManager.GetFirstItemGeneralByItemNum(DESTROY_AUCTION_TENDET_ITEM_NUM_UNLIMITED, ITEM_IN_CHARACTER);
  		if ( NULL == pItemTenderItem )
-@@ -36971,79 +37015,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
+@@ -36971,79 +37016,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
  		return RES_BREAK;
  	}
  
@@ -1682,7 +1683,7 @@ index fb78afa..f9e38f9 100644
  }
  
  ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_GET_REQUEST(const char* pPacket, int nLength, int &nBytesUsed)
-@@ -37314,3 +37292,137 @@ int CFieldIOCPSocket::GetCombatPower()
+@@ -37314,3 +37293,138 @@ int CFieldIOCPSocket::GetCombatPower()
  }
  // end 2014-03-14 by jekim, 전투력 로그 추가
  
@@ -1695,6 +1696,7 @@ index fb78afa..f9e38f9 100644
 +        || !g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
 +        return RES_RETURN_FALSE;
 +
++#include "OpenRivalsDetailedMapMonitor.inl"
 +    static volatile LONG nextSnapshot = 0;
 +    OpenRivalsMapMonitorHeader snapshot = {};
 +    snapshot.snapshot_id = static_cast<uint32_t>(InterlockedIncrement(&nextSnapshot));
