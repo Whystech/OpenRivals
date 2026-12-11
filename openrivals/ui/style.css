@@ -107,6 +107,7 @@ p { line-height: 1.7; }
 .quiet { background: transparent; color: var(--muted); padding: 8px 0; }
 .danger { color: #e8a4a4; }
 .notice { margin: 16px 0 25px; padding: 12px 16px; border-left: 2px solid #ae8751; color: #c6b99f; background: #241f182e; font-size: 12px; line-height: 1.7; }
+.notice.warning { border-left-color: #e4b85c; color: #f6dfa3; background: #3a2f13; }
 .overview-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
 .mini-card { padding: 20px; }
 .mini-card h3 { margin-top: 13px; }

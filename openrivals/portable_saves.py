@@ -114,8 +114,8 @@ def validate_payload(payload, schema):
         raise ValidationError("Unsupported native portable-save format.")
     if payload["schema_digest"] != schema_digest(schema):
         raise ValidationError("Save schema/collation mismatch. Use a compatible OpenRivals build.")
-    if type(payload["utc_offset_minutes"]) is not int or payload["utc_offset_minutes"] != utc_offset():
-        raise ValidationError("Cross-timezone timed-item conversion is not supported yet; no save was replaced.")
+    if type(payload["utc_offset_minutes"]) is not int or not -840 <= payload["utc_offset_minutes"] <= 840:
+        raise ValidationError("Invalid portable-save UTC offset.")
     owner = payload["owner"]
     if not isinstance(owner, dict) or set(owner) != {"account", "character"} or any(
         type(value) is not int or not 1 <= value <= 2**31 - 1 for value in owner.values()
@@ -240,8 +240,10 @@ def document_xml(tables):
     return ElementTree.tostring(document, encoding="unicode")
 
 
-def fingerprint(payload):
+def fingerprint(payload, *, utc_offset_minutes=None):
     content = {key: value for key, value in payload.items() if key != "captured_at"}
+    if utc_offset_minutes is not None:
+        content["utc_offset_minutes"] = utc_offset_minutes
     content["tables"] = {
         table: sorted(rows, key=lambda row: json.dumps(row, sort_keys=True, allow_nan=False))
         for table, rows in payload["tables"].items()
@@ -393,6 +395,7 @@ class PortableSaves:
     def _baseline(self, checkpoint_id, payload):
         atomic_json_write(self.directory / "baselines" / f"{payload['profile']['id']}.json", {
             "checkpoint": checkpoint_id, "fingerprint": fingerprint(payload),
+            "utc_offset_minutes": payload["utc_offset_minutes"],
         })
 
     def restore(self, checkpoint=None):
@@ -429,7 +432,14 @@ class PortableSaves:
                 except FileNotFoundError as error:
                     raise ValidationError("Checkpoint the existing local pilot before importing over it.") from error
                 local = next((p for p in self.store.snapshot()["pilots"] if p["id"] == pilot_id), None)
-                if local is None or baseline != {"checkpoint": current["id"], "fingerprint": fingerprint(self._snapshot(local))}:
+                if not isinstance(baseline, dict):
+                    raise ValidationError("Local game progress changed since its checkpoint. The incoming save was not applied.")
+                baseline_offset = baseline.get("utc_offset_minutes", current["payload"]["utc_offset_minutes"])
+                if (set(baseline) not in ({"checkpoint", "fingerprint"}, {"checkpoint", "fingerprint", "utc_offset_minutes"})
+                        or type(baseline_offset) is not int or not -840 <= baseline_offset <= 840
+                        or baseline.get("checkpoint") != current["id"] or local is None
+                        or baseline.get("fingerprint") != fingerprint(
+                            self._snapshot(local), utc_offset_minutes=baseline_offset)):
                     raise ValidationError("Local game progress changed since its checkpoint. The incoming save was not applied.")
             atomic_json_write(self.journal, checkpoint, indent=None)
             self._apply(checkpoint, columns)

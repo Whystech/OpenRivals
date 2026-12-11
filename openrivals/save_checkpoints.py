@@ -55,6 +55,15 @@ class CheckpointStore:
         self.directory = extended_path(directory)
         self.lock = threading.RLock()
 
+    def get(self, pilot_id, checkpoint_id):
+        _identifier(pilot_id, 32, "pilot identity")
+        _identifier(checkpoint_id, 64, "checkpoint identifier")
+        with self.lock:
+            checkpoint = _validate(self._read(self.directory / pilot_id / f"{checkpoint_id}.json"), pilot_id)
+            if checkpoint["id"] != checkpoint_id:
+                raise ValidationError("The checkpoint file does not match its identifier.")
+            return checkpoint
+
     def head(self, pilot_id):
         _identifier(pilot_id, 32, "pilot identity")
         with self.lock:

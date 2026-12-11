@@ -12,8 +12,7 @@ You need **64-bit Windows**, a browser such as Edge/Chrome, and roughly **15 GB
 free disk space** for downloads, the game and prerequisites. No separate Python
 installation or developer tools are needed.
 
-1. Open [Releases](https://github.com/Whystech/OpenRivals/releases)
-   while signed into a GitHub account with access to this private repository.
+1. Open [Releases](https://github.com/Whystech/OpenRivals/releases).
    Choose the newest **full Windows bundle**, including prereleases if appropriate.
 2. Download these files into the **same folder**:
    - `OpenRivals-Setup-<version>.exe`
@@ -123,6 +122,10 @@ your PC about every four minutes while synchronization is healthy, with a final
 sync on normal exit. If a connection fails, only progress already received
 locally is protected; the dashboard shows recovery actions.
 
+When transferring saves between different time-zone offsets, timed items may
+expire earlier or later because their dates are not converted. Both players
+need an updated build; older builds still reject offset mismatches.
+
 This is trusted private co-op, **not public-server or anti-cheat software**.
 Do not forward SQL, dashboard or native game ports. CGNAT may prevent hosting.
 Real two-PC/Internet acceptance is still outstanding.
@@ -152,6 +155,8 @@ selector shows each character's equipment, cargo and warehouse compartment.
 Portable checkpoints and multiplayer transfers carry the **entire account roster**,
 with separate character progression and shared balances transferred once.
 Both peers need this updated build for multi-character saves.
+Different time-zone offsets no longer block imports, but timed-item dates are
+not converted and may expire earlier or later.
 
 - **Keep your installed `data` folder and local SQL databases.** Do not delete
   them to get past a setup error.
@@ -172,8 +177,7 @@ Both peers need this updated build for multi-character saves.
 - Standalone EXE execution, fresh-Windows setup and two-PC acceptance remain
   unverified. No device-policy bypass is included.
 
-The repository and release are private. The bundle does not establish permission
-for public redistribution.
+The bundle does not itself establish permission for further redistribution.
 
 ## Developers
 

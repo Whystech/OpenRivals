@@ -35,14 +35,14 @@ older binaries instead of silently ignoring saved values.
 
 ## Windows download
 
-The **private v0.2.7 full release** includes the exact deployed client assets,
+The **v0.2.8 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.2.7.exe` and **every**
-   `OpenRivals-0.2.7-runtime.partNNN` asset from the private release into the
+1. Download `OpenRivals-Setup-0.2.8.exe` and **every**
+   `OpenRivals-0.2.8-runtime.partNNN` asset from the release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -67,7 +67,7 @@ refuses any existing destination instead of overwriting an installation or saves
 This is a fresh-install release, **not an automatic updater**. Keep the existing
 `data` directory and SQL databases; do not delete them to bypass setup checks.
 Only one managed installation/dedicated SQL instance is supported per PC.
-The private bundle does not establish permission for public redistribution.
+The bundle does not itself establish permission for further redistribution.
 
 Source users need Python 3.11+ and the dependencies declared in
 `pyproject.toml`. Build a Windows application with:
@@ -388,7 +388,7 @@ paired-session worker share this history.
 
 ### Host/Join and automatic local saves
 
-Both PCs need the same prepared build and compatible database templates/timezone.
+Both PCs need the same prepared build and compatible database templates.
 The dashboard has one home world. Once all native maps are ready, server startup
 opens the pinned-TLS friend listener on `0.0.0.0:15105`; a listener failure is a
 visible startup failure and stops the native processes normally. Native shutdown,
@@ -506,8 +506,9 @@ cancelled; committed SQL must finish publishing its profile/checkpoint.
 
 Transfer is refused for shared/escrowed items, market/auction records and
 unclaimed account cash-store items. Guild/party identities are cleared; mail
-and other host social state do not travel. Cross-timezone timed-item conversion
-is not implemented and offset mismatches fail explicitly. History files and
+and other host social state do not travel. Offset mismatches are allowed, but
+timed-item dates are not converted and may expire earlier or later. Both peers
+need a build containing this change; older builds still reject mismatches. History files and
 import recovery data remain private under the selected data directory.
 
 These file controls remain offline transfers; automatic joining uses the paired
@@ -1013,7 +1014,7 @@ $msbuild = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18\BuildTools\MSBui
 
 Server solution platforms use `Win32`, not the client solution's `x86`.
 Generated binaries under `source\Build\Bins` are **not deployed automatically**.
-The original supplied package used V2.0 binaries. The matched private release
+The original supplied package used V2.0 binaries. The matched full release
 includes the modified FieldServer/NPCServer pair required for NPC tuning and
 the modified FieldServer required for rotating stock.
 Deploy only while the client and servers are stopped, after checksum-verified

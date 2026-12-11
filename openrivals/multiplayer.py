@@ -229,6 +229,7 @@ class AwayPilot:
             record = {
                 "pilot_id": pilot_id, "host": host, "owner": owner, "nonce": uuid.uuid4().hex,
                 "expected": seed["id"], "seed": seed["id"], "frozen": fingerprint(seed["payload"]),
+                "frozen_offset": seed["payload"]["utc_offset_minutes"],
                 "stage": "joining", "received_at": time.time(),
             }
             self.write(record)  # Survives an interrupted upload or lost join response.
@@ -266,7 +267,11 @@ class AwayPilot:
             raise ValidationError("The pending profile belongs to a different pilot.")
         profile = next(p for p in self.saves.store.snapshot()["pilots"] if p["id"] == record["pilot_id"])
         local = self.saves._snapshot(profile)
-        if fingerprint(local) != record["frozen"]:
+        frozen_offset = record.get("frozen_offset")
+        if frozen_offset is None:
+            seed = self.saves.history.get(record["pilot_id"], record["seed"])
+            frozen_offset = seed["payload"]["utc_offset_minutes"]
+        if fingerprint(local, utc_offset_minutes=frozen_offset) != record["frozen"]:
             raise ValidationError("Local solo progress changed while away; the host checkpoint was not applied.")
         self.saves.history.receive(checkpoint, expected_head=record["expected"])
         self.saves._baseline(checkpoint["id"], local)

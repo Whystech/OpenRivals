@@ -77,6 +77,7 @@
       <article class="card portable-controls" id="multiplayer-card">
         <div class="toolbar"><h2>Play with friends</h2><span id="multiplayer-mode" class="status pending">SOLO</span></div>
         <p id="multiplayer-status" class="hint" role="status">Checking automatic checkpoint support...</p>
+        <p class="notice warning"><strong>Time-zone warning:</strong> When players have different time-zone offsets, timed items may expire earlier or later. Their expiration dates are not converted.</p>
         <div class="multiplayer-columns">
           <div>
             <p>Starting your game servers also hosts your home world for friends. No separate hosting mode is needed.</p>
@@ -218,6 +219,7 @@
       <article class="card portable-controls">
         <div class="toolbar"><h2>Portable account checkpoints</h2><button id="export-save" class="secondary" disabled>Checkpoint &amp; export pilot account</button></div>
         <p class="hint">One portable save includes every character on this pilot's account, with separate gear, cargo, warehouse compartments and progression. Host/Join carries the same account roster between compatible servers; shared balances are transferred once.</p>
+        <p class="notice warning"><strong>Time-zone warning:</strong> When a save was created with a different time-zone offset, timed items may expire earlier or later. Their expiration dates are not converted.</p>
         <p id="portable-status" class="hint" role="status">Checking portable-save support...</p>
         <form id="import-save-form">
           <label for="import-save-file">Import an OpenRivals checkpoint</label>
@@ -229,7 +231,7 @@
           <button id="resume-import" class="primary" disabled>Resume import</button>
           <button id="cancel-import" class="secondary" disabled>Cancel uncommitted import</button>
         </div>
-        <details class="advanced-settings"><summary>Transfer boundaries</summary><p class="hint">Includes character, inventory/warehouse, item children, skills, quests, collections, quick slots, balances and mission-credit records. Market/auction records and unclaimed cash-store items block transfer. Guild/party identities are cleared; mail and other host social state do not travel. Schema/collation or timezone mismatches are rejected rather than silently converted. File import/export is separate from Play's automatic Host/Join lifecycle. Moving PCs also requires the private multiplayer ownership key to reconnect the same pilot to an existing host.</p></details>
+        <details class="advanced-settings"><summary>Transfer boundaries</summary><p class="hint">Includes character, inventory/warehouse, item children, skills, quests, collections, quick slots, balances and mission-credit records. Market/auction records and unclaimed cash-store items block transfer. Guild/party identities are cleared; mail and other host social state do not travel. Schema/collation mismatches are rejected; time-zone offsets are not converted. File import/export is separate from Play's automatic Host/Join lifecycle. Moving PCs also requires the private multiplayer ownership key to reconnect the same pilot to an existing host.</p></details>
       </article>
       <div class="editor-grid">
         <div><div id="pilot-list" class="stack"></div></div>

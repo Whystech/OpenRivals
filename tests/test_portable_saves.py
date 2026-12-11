@@ -14,7 +14,7 @@ from openrivals.multiplayer import AwayPilot, HostedPilots
 from openrivals.peer_transport import PeerServer
 from openrivals.native_save import NativeSaveError
 from openrivals.portable_saves import (
-    PortableSaves, SPECS, document_xml, qualified, schema_digest, schema_query, utc_offset, validate_payload,
+    PortableSaves, SPECS, document_xml, fingerprint, qualified, schema_digest, schema_query, utc_offset, validate_payload,
 )
 from openrivals.save_checkpoints import CheckpointStore
 from openrivals.storage import Store, ValidationError
@@ -180,6 +180,72 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot()["pilots"], [self.profile])
         self.assertEqual(self.saves.history.head(self.profile["id"]), checkpoint)
         self.assertFalse(self.saves.journal.exists())
+
+    def test_cross_offset_import_and_guest_keep_timed_item_dates_unchanged(self):
+        self.payload["utc_offset_minutes"] = -300
+        self.payload["tables"]["td_Store"][0]["ExpiresAt"] = "2026-12-11T12:34:56"
+        self.schema.append({
+            "table_name": "td_Store", "name": "ExpiresAt", "type_name": "datetime",
+            "max_length": 8, "is_identity": False, "is_nullable": False, "column_id": 99,
+            "collation": "Latin1_General_CI_AS",
+        })
+        self.payload["schema_digest"] = schema_digest(self.schema)
+        self.current_payload = copy.deepcopy(self.payload)
+        checkpoint = self.external_checkpoint()
+        with patch("openrivals.portable_saves.utc_offset", return_value=120):
+            self.saves.install_guest(checkpoint, "b" * 32)
+            self.saves.restore(checkpoint)
+        with patch("openrivals.portable_saves.utc_offset", return_value=180):
+            self.saves.restore(checkpoint)
+        for _, parameters in self.applied:
+            xml = next(parameter["value"] for parameter in parameters if parameter["name"] == "@xml")
+            self.assertIn('ExpiresAt="2026-12-11T12:34:56"', xml)
+        self.assertEqual(self.saves.history.head(self.profile["id"]), checkpoint)
+
+    def test_invalid_offsets_remain_rejected(self):
+        for value in (True, "120", None, -841, 841):
+            with self.subTest(value=value), self.assertRaisesRegex(ValidationError, "UTC offset"):
+                validate_payload({**self.payload, "utc_offset_minutes": value}, self.schema)
+
+    def test_import_after_offset_change_preserves_conflict_checks_and_legacy_baseline(self):
+        self.store.import_pilot(self.profile)
+        with patch("openrivals.portable_saves.utc_offset", return_value=120):
+            checkpoint = self.saves.capture(self.profile["id"])
+        baseline_path = self.saves.directory / "baselines" / f"{self.profile['id']}.json"
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        del baseline["utc_offset_minutes"]
+        baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+        with patch("openrivals.portable_saves.utc_offset", return_value=180):
+            self.saves.restore(checkpoint)
+        self.current_payload["tables"]["td_Store"][0]["CurrentCount"] += 1
+        with patch("openrivals.portable_saves.utc_offset", return_value=240):
+            with self.assertRaisesRegex(ValidationError, "Local game progress"):
+                self.saves.restore(checkpoint)
+        self.assertEqual(len(self.applied), 1)
+
+    def test_away_checkpoint_survives_offset_change_with_legacy_session(self):
+        self.store.import_pilot(self.profile)
+        with patch("openrivals.portable_saves.utc_offset", return_value=120):
+            seed = self.saves.capture(self.profile["id"])
+        host_history = CheckpointStore(self.root / "host")
+        host_history.receive(seed, expected_head=None, seed=True)
+        host_payload = {**seed["payload"], "utc_offset_minutes": -300}
+        checkpoint = host_history.commit(self.profile["id"], host_payload, expected_head=seed["id"])
+        away = AwayPilot(self.root / "away", self.saves, Mock(), {"portable_save": 2})
+        record = {"pilot_id": self.profile["id"], "seed": seed["id"], "expected": seed["id"],
+                  "frozen": fingerprint(seed["payload"])}
+        away.write(record)
+        away.pending.write_text(json.dumps(checkpoint), encoding="utf-8")
+        with patch("openrivals.portable_saves.utc_offset", return_value=180):
+            self.current_payload["tables"]["td_Store"][0]["CurrentCount"] += 1
+            for existing in (record, {**record, "frozen_offset": 120}):
+                with self.subTest(legacy="frozen_offset" not in existing):
+                    with self.assertRaisesRegex(ValidationError, "Local solo progress"):
+                        away._finish_receipt(existing)
+            self.current_payload["tables"]["td_Store"][0]["CurrentCount"] -= 1
+            away._finish_receipt(record)
+        self.assertEqual(self.saves.history.head(self.profile["id"]), checkpoint)
+        self.assertFalse(away.pending.exists())
 
     def test_failed_sql_leaves_recoverable_intent_and_no_profile_or_head(self):
         checkpoint = self.external_checkpoint()
