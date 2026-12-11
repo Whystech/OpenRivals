@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .database import Database, DatabaseError
 from .client import CLIENT, GameClient
-from .icons import IconError, item_icon, pilot_options
+from .icons import IconError, item_icon, map_texture, pilot_options
 from .instance import PanelInstance
 from .market import Market
 from .mission_credits import MissionCredits
@@ -23,6 +23,7 @@ from .runtime import browser_command, diagnose, ipv4_addresses, sql_services
 from .prepare_runtime import PRIVATE, SERVER, RuntimeSetupError
 from .servers import GameServers
 from .map_monitor import MapMonitor
+from .map_details import mission_progress, monster_drops, one_id, pilot_details
 from .progression import Progression
 from .installation import Installation, InstallationError
 from .portable_saves import PortableSaves
@@ -123,7 +124,7 @@ class PanelServer(ThreadingHTTPServer):
             **state,
             "display_resolutions": list(DISPLAY_RESOLUTIONS),
             "display_modes": list(DISPLAY_MODES),
-            "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking",
+            "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking", "map-details-v1", "mission-progress-v1",
                              "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer",
                              "hostname-multiplayer", "inventory-editor", "account-inventory", "inventory-batch", "catalogue-pagination",
                              "wallet-editor", "gear-progression", "server-recovery", "event-calendar", "level-rewards",
@@ -655,6 +656,32 @@ class Handler(BaseHTTPRequestHandler):
                 if self.authorized():
                     self.server.require_local_database()
                     self.reply(200, self.server.map_monitor.catalogue())
+            elif path in ("/api/map-texture", "/api/map-drops", "/api/map-pilots", "/api/mission-progress"):
+                if self.authorized():
+                    self.server.require_local_database()
+                    parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    if path == "/api/map-texture":
+                        map_id = one_id(parameters, "map_id", 65535)
+                        entry = next((row for row in self.server.map_monitor.catalogue()["maps"]
+                                      if row["id"] == map_id), None)
+                        if entry is None:
+                            raise ValidationError("Choose a known map.")
+                        result = {"image": map_texture(entry["tex"])}
+                    elif path == "/api/map-drops":
+                        result = monster_drops(self.server.database, parameters)
+                        self.server.add_item_icons(result["drops"])
+                    elif path == "/api/map-pilots":
+                        result = pilot_details(self.server.database, parameters)
+                        gears = self.server.database.gear_pictures()
+                        self.server.add_item_icons(gears)
+                        gear_icons = {row["gear"]: row for row in gears}
+                        for pilot in result["pilots"].values():
+                            picture = gear_icons.get(pilot["gear"])
+                            pilot["gear_icon"] = picture["icon"] if picture else None
+                            pilot["gear_icon_error"] = picture["icon_error"] if picture else "Native gear image unavailable."
+                    else:
+                        result = mission_progress(self.server.database, parameters)
+                    self.reply(200, result)
             elif path in ("/api/inventory", "/api/progression"):
                 if self.authorized():
                     parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -720,7 +747,7 @@ class Handler(BaseHTTPRequestHandler):
         except RuntimeSetupError as error:
             self.reply(503, {"error": str(error)})
         except IconError as error:
-            LOG.warning("Native pilot pictures unavailable: %s", error)
+            LOG.warning("Native images unavailable: %s", error)
             self.reply(503, {"error": str(error)})
         except ConnectionError:
             LOG.info("Panel client disconnected during GET %s", path)

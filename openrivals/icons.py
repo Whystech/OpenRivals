@@ -94,3 +94,29 @@ def item_icon(source_index):
     if entry is None:
         raise IconError(f"Bundled icon {source_index:08d} was not found.")
     return texture_image(entry)
+
+
+@lru_cache(maxsize=8)
+def map_texture(texture_id):
+    if isinstance(texture_id, bool) or not isinstance(texture_id, int) or not 1 <= texture_id <= 99999:
+        raise IconError("This map has no valid native texture.")
+    client = ROOT / "runtime" / "ACEonline46"
+    name = f"{texture_id:04d}"
+    loose = client / "Res-Map" / f"{name}.tex"
+    try:
+        if loose.is_file():
+            if loose.stat().st_size > 16 * 1024 * 1024:
+                raise IconError("Native map texture container is too large.")
+            data = loose.read_bytes()
+        else:
+            with zipfile.ZipFile(client / "archive.zip") as archive:
+                info = archive.getinfo(f"Res-Map/{name}.tex")
+                if info.file_size > 16 * 1024 * 1024:
+                    raise IconError("Native map texture container is too large.")
+                data = archive.read(info)
+    except (OSError, KeyError, zipfile.BadZipFile) as error:
+        raise IconError(f"Native map texture {name} is unavailable.") from error
+    entry = texture_entries(data).get(name)
+    if entry is None:
+        raise IconError(f"Native map image {name} is unavailable.")
+    return texture_image(entry)

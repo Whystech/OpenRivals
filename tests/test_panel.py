@@ -350,6 +350,8 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         state = json.loads(content)
         self.assertIn("server-recovery", state["api_features"])
+        self.assertIn("map-details-v1", state["api_features"])
+        self.assertIn("mission-progress-v1", state["api_features"])
         self.assertFalse(state["game"]["ready"])
         self.assertEqual(state["servers"]["state"], "stopped")
 
@@ -525,6 +527,36 @@ class HttpTests(unittest.TestCase):
                 self.assertFalse(json.loads(content)["native_supported"])
         code, _ = self.request("GET", "/api/map?character_id=42")
         self.assertEqual(code, 503)
+
+    def test_map_details_routes_require_token_and_use_map_texture_mapping(self):
+        for path in ("/api/map-texture?map_id=3003", "/api/map-drops?kind=2002400",
+                     "/api/map-pilots?ids=42", "/api/mission-progress?character_id=42"):
+            code, _ = self.request("GET", path, authenticated=False)
+            self.assertEqual(code, 403)
+        with patch.object(self.server, "require_local_database"), \
+                patch.object(self.server.map_monitor, "catalogue", return_value={"maps": [{"id": 3003, "tex": 3002}]}), \
+                patch("openrivals.panel.map_texture", return_value="data:image/png;base64,test") as texture:
+            code, content = self.request("GET", "/api/map-texture?map_id=3003")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(content)["image"], "data:image/png;base64,test")
+            texture.assert_called_once_with(3002)
+            self.assertEqual(self.request("GET", "/api/map-texture?map_id=9999")[0], 400)
+            self.assertEqual(self.request("GET", "/api/map-texture?map_id=..%2f3003")[0], 400)
+
+    def test_map_drop_and_pilot_routes_include_native_icons(self):
+        drops = {"drops": [{"item_id": 1, "icon_source": 123}]}
+        pilots = {"pilots": {42: {"gear": "I-Gear", "level": 16, "quests": []}}}
+        with patch.object(self.server, "require_local_database"), \
+                patch("openrivals.panel.monster_drops", return_value=drops), \
+                patch("openrivals.panel.pilot_details", return_value=pilots), \
+                patch.object(self.server.database, "gear_pictures", return_value=[{"gear": "I-Gear", "icon_source": 456}]), \
+                patch("openrivals.panel.item_icon", side_effect=lambda source: f"image-{source}"):
+            code, content = self.request("GET", "/api/map-drops?kind=1")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(content)["drops"][0]["icon"], "image-123")
+            code, content = self.request("GET", "/api/map-pilots?ids=42")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(content)["pilots"]["42"]["gear_icon"], "image-456")
 
     def test_auction_rule_changes_require_stopped_servers(self):
         from openrivals.destruction_auction import DEFAULTS

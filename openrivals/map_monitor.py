@@ -188,7 +188,7 @@ class MapMonitor:
             if self.names is None:
                 tables = self.database.query(
                     "atum2_db_account",
-                    "SELECT MapIndex AS id, MapName AS name FROM dbo.ti_MapInfo ORDER BY MapIndex;"
+                    "SELECT MapIndex AS id, MapName AS name, tex FROM dbo.ti_MapInfo ORDER BY MapIndex;"
                     "SELECT UniqueNumber AS id, MonsterName AS name FROM dbo.ti_Monster ORDER BY UniqueNumber;",
                     (),
                 )
@@ -208,10 +208,12 @@ class MapMonitor:
 
     @staticmethod
     def selection(query):
-        if set(query) - {"character_id", "map_id", "channel", "pilots"}:
+        if set(query) - {"character_id", "map_id", "channel", "pilots", "force"}:
             raise ValidationError("Unknown live map parameter.")
         if "pilots" in query and query["pilots"] not in (["0"], ["1"]):
             raise ValidationError("Choose one live pilot-following mode.")
+        if "force" in query and query["force"] not in (["0"], ["1"]):
+            raise ValidationError("Choose one live map refresh mode.")
         values = []
         for name, maximum in (("character_id", 0xFFFFFFFF), ("map_id", 65535), ("channel", 65534)):
             entries = query.get(name, ["0"])
@@ -244,7 +246,7 @@ class MapMonitor:
                             "Exit the game, stop local servers, deploy the update and restart them."}
                 cached = self.cache.get(cache_key)
                 now = time.monotonic()
-                if cached and now - cached[0] < (ERROR_SECONDS if cached[2] else CACHE_SECONDS):
+                if query.get("force") != ["1"] and cached and now - cached[0] < (ERROR_SECONDS if cached[2] else CACHE_SECONDS):
                     if cached[2]:
                         raise RuntimeSetupError(cached[2])
                     return {**cached[1], "age_seconds": round(now - cached[0], 3)}

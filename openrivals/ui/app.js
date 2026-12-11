@@ -1797,12 +1797,49 @@ function renderWallet(character) {
   }
 }
 
+function renderMissionProgress(target, missions) {
+  const fragment = document.createDocumentFragment();
+  for (const mission of missions) {
+    const card = node("div", "mission-card");
+    card.append(node("strong", "", mission.name));
+    if (mission.objectives.length) {
+      const list = node("ul");
+      for (const objective of mission.objectives) {
+        const progress = objective.current === null ? "progress unavailable"
+          : objective.required === null ? amount(objective.current)
+          : `${amount(objective.current)} / ${amount(objective.required)}`;
+        list.append(node("li", "hint", `${objective.label} - ${progress}`));
+      }
+      card.append(list);
+    } else {
+      card.append(node("p", "hint", "No counted objectives in the saved definition. Check the mission in game."));
+    }
+    fragment.append(card);
+  }
+  if (!missions.length) fragment.append(node("p", "hint", "No active missions in the saved data."));
+  target.replaceChildren(fragment);
+}
+
+async function loadProgressionMissions(characterId, generation, context) {
+  const target = $("#progression-missions");
+  target.textContent = "Reading saved mission progress...";
+  try {
+    if (!state.api_features?.includes("mission-progress-v1")) throw new Error("Exit the game, then restart the dashboard to load mission progress.");
+    const data = await request(`/api/mission-progress?${new URLSearchParams({character_id: String(characterId)})}`);
+    if (generation !== progressionRequest || context !== `${state.selected_pilot}:${inventoryData?.character.id}`) return;
+    renderMissionProgress(target, data.missions);
+  } catch (error) {
+    if (generation === progressionRequest) target.textContent = `Mission progress unavailable: ${error.message}`;
+  }
+}
+
 async function loadProgression() {
   const generation = ++progressionRequest;
   const context = `${state.selected_pilot}:${inventoryData?.character.id}`;
   progressionData = null;
   $("#progression-fields").disabled = true;
   $("#progression-stats").replaceChildren();
+  $("#progression-missions").textContent = "Reading saved mission progress...";
   $("#progression-status").textContent = "Reading saved character statistics...";
   try {
     if (!state.api_features?.includes("gear-progression")) throw new Error("Restart the dashboard to load native progression editing.");
@@ -1810,6 +1847,7 @@ async function loadProgression() {
     if (generation !== progressionRequest || context !== `${state.selected_pilot}:${inventoryData?.character.id}`) return;
     progressionData = data;
     const character = data.character;
+    loadProgressionMissions(character.id, generation, context);
     $("#progression-level").min = data.levels[0].level;
     $("#progression-level").max = data.levels.at(-1).level;
     $("#progression-level").value = character.level;
@@ -1833,7 +1871,10 @@ async function loadProgression() {
     $("#progression-status").textContent = `${character.name}: last saved database values. ${inventoryEditorBlocker() || "Ready for a protected offline edit."}`;
     $("#progression-fields").disabled = Boolean(inventoryEditorBlocker());
   } catch (error) {
-    if (generation === progressionRequest) $("#progression-status").textContent = `Progression unavailable: ${error.message}`;
+    if (generation === progressionRequest) {
+      $("#progression-status").textContent = `Progression unavailable: ${error.message}`;
+      $("#progression-missions").textContent = "Mission progress unavailable.";
+    }
   }
 }
 

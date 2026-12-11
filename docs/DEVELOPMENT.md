@@ -35,14 +35,14 @@ older binaries instead of silently ignoring saved values.
 
 ## Windows download
 
-The **v0.2.8 full release** includes the exact deployed client assets,
+The **v0.2.9 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.2.8.exe` and **every**
-   `OpenRivals-0.2.8-runtime.partNNN` asset from the release into the
+1. Download `OpenRivals-Setup-0.2.9.exe` and **every**
+   `OpenRivals-0.2.9-runtime.partNNN` asset from the release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and

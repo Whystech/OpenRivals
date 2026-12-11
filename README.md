@@ -66,6 +66,17 @@ Set the From/Until hours for each weekday using the host PC's local time.
 The separate NPC population
 and respawn controls are implemented and apply after restarting local servers.
 
+The **Live map** uses the game's minimap texture and coordinates. Click an NPC
+to select it and inspect configured drops, including mission drops. Chances are
+base values before bonuses and may depend on mission or other eligibility.
+Pilot HP is live; pilot levels and active missions are last-saved database
+values and can lag during play. Select a pilot to inspect saved mission
+objectives and progress; the same information is available under **Gears &
+progression**. Cargo quantities use the first saved stack, as the game does.
+Some mission conditions cannot be tracked from saved data. Manual refresh
+requests a new native snapshot. Automatic updates can be set from 1 to 300
+seconds; shorter intervals make more frequent requests to the game server.
+
 ### Stop, restart or recover game servers
 
 Open **Server & panel > Local server runtime**:

@@ -8,6 +8,21 @@ let mapCatalogue;
 let mapLoading = false;
 let mapUnavailable = false;
 let selectedMonster = null;
+let mapImage;
+let mapImageId = null;
+let pilotDetails = {};
+let pilotDetailsKey = "";
+let pilotDetailsTime = 0;
+let pilotDetailsRequest = 0;
+let pilotDetailsLoaded = false;
+let dropRequest = 0;
+let selectedPilotId = null;
+let pilotMissionRequest = 0;
+const mapUpdateRequired = "The running dashboard needs an update. Exit the game normally, stop local servers, then close and reopen the dashboard.";
+
+function mapDetailsSupported() {
+  return state.api_features?.includes("map-details-v1");
+}
 
 function currentMapContext() {
   const world = state.worlds.find((entry) => entry.id === state.selected_world);
@@ -23,6 +38,19 @@ function syncMapContext() {
     mapGeneration++;
     mapData = null;
     selectedMonster = null;
+    selectedPilotId = null;
+    pilotMissionRequest++;
+    $("#map-pilot-missions").textContent = "Select a pilot to inspect saved mission progress.";
+    mapImage = null;
+    mapImageId = null;
+    pilotDetails = {};
+    pilotDetailsKey = "";
+    pilotDetailsLoaded = false;
+    pilotDetailsRequest++;
+    dropRequest++;
+    $("#map-drops").textContent = "Select an NPC to see its drops.";
+    $("#map-texture-status").textContent = "";
+    renderMapPilots();
     mapUnavailable = false;
     clearTimeout(mapTimer);
     $("#map-tooltip").hidden = true;
@@ -36,7 +64,12 @@ function syncMapContext() {
 function scheduleMapRefresh() {
   clearTimeout(mapTimer);
   if (!panelClosed && !document.hidden && location.hash === "#map" && $("#map-auto").checked) {
-    mapTimer = setTimeout(loadWorldMap, 5000);
+    const interval = $("#map-interval");
+    if (!interval.checkValidity()) {
+      $("#map-status").textContent = "Choose a whole-number update interval from 1 to 300 seconds.";
+      return;
+    }
+    mapTimer = setTimeout(() => loadWorldMap(Number(interval.value) < 5), Number(interval.value) * 1000);
   }
 }
 
@@ -48,7 +81,7 @@ async function loadMapCatalogue() {
   mapContext = currentMapContext();
 }
 
-async function loadWorldMap() {
+async function loadWorldMap(force = false) {
   clearTimeout(mapTimer);
   if (panelClosed || !state || location.hash !== "#map" || document.hidden) return;
   if (mapLoading) {
@@ -74,11 +107,17 @@ async function loadWorldMap() {
     scheduleMapRefresh();
     return;
   }
+  if (force && !mapDetailsSupported()) {
+    $("#map-status").textContent = `Immediate refresh unavailable. ${mapUpdateRequired}`;
+    scheduleMapRefresh();
+    return;
+  }
   mapUnavailable = false;
   mapLoading = true;
   $("#refresh-map").disabled = true;
   try {
     const query = new URLSearchParams({character_id: String(character?.id ?? 0), pilots: "1"});
+    if (force) query.set("force", "1");
     if (!follow) {
       await loadMapCatalogue();
       if (!$("#map-id").value || !$("#map-channel").checkValidity()) {
@@ -99,6 +138,8 @@ async function loadWorldMap() {
     await loadMapCatalogue();
     if (generation !== mapGeneration || panelClosed) return;
     mapData = data;
+    loadMapImage(data.map_id);
+    loadPilotDetails(data.players ?? []);
     $("#map-tooltip").hidden = true;
     mapUnavailable = false;
     const name = mapCatalogue.maps.find((entry) => entry.id === data.map_id)?.name ?? `Map ${data.map_id}`;
@@ -109,6 +150,7 @@ async function loadWorldMap() {
       + ` ${data.players?.length ?? (data.player ? 1 : 0)} pilot(s) on this map/channel.`;
     $("#world-map").classList.remove("stale");
     renderMapNpcs();
+    renderMapPilots();
     drawWorldMap();
   } catch (error) {
     if (generation !== mapGeneration || panelClosed) return;
@@ -127,14 +169,177 @@ async function loadWorldMap() {
   }
 }
 
+async function loadMapImage(mapId) {
+  if (mapImageId === mapId) return;
+  mapImageId = mapId;
+  mapImage = null;
+  if (!mapDetailsSupported()) {
+    $("#map-texture-status").textContent = `Map texture unavailable. ${mapUpdateRequired}`;
+    return;
+  }
+  $("#map-texture-status").textContent = "Loading native map texture...";
+  try {
+    const data = await request(`/api/map-texture?${new URLSearchParams({map_id: String(mapId)})}`);
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("Native map image could not be displayed."));
+      image.src = data.image;
+    });
+    if (mapImageId !== mapId) return;
+    mapImage = image;
+    $("#map-texture-status").textContent = "";
+    drawWorldMap();
+  } catch (error) {
+    if (mapImageId !== mapId) return;
+    $("#map-texture-status").textContent = `Map texture unavailable: ${error.message}`;
+  }
+}
+
+async function loadPilotDetails(players) {
+  const ids = players.map((player) => player.id).sort((a, b) => a - b);
+  const key = ids.join(",");
+  if (key === pilotDetailsKey && Date.now() - pilotDetailsTime < 30000) return;
+  pilotDetailsKey = key;
+  pilotDetailsTime = Date.now();
+  const generation = ++pilotDetailsRequest;
+  pilotDetails = {};
+  pilotDetailsLoaded = false;
+  if (!ids.length) {
+    pilotDetailsLoaded = true;
+    return;
+  }
+  if (!mapDetailsSupported()) {
+    pilotDetails = {error: mapUpdateRequired};
+    pilotDetailsLoaded = true;
+    return;
+  }
+  try {
+    const data = await request(`/api/map-pilots?${new URLSearchParams({ids: key})}`);
+    if (generation !== pilotDetailsRequest) return;
+    pilotDetails = data.pilots;
+    pilotDetailsLoaded = true;
+    if (selectedPilotId !== null) loadPilotMissions(selectedPilotId);
+  } catch (error) {
+    if (generation !== pilotDetailsRequest) return;
+    pilotDetails = {error: error.message};
+    pilotDetailsLoaded = true;
+  }
+  renderMapPilots();
+}
+
+function renderMapPilots() {
+  const list = $("#map-pilot-list");
+  const players = mapData?.players ?? [];
+  if (selectedPilotId !== null && !players.some((player) => player.id === selectedPilotId)) {
+    selectedPilotId = null;
+    pilotMissionRequest++;
+    $("#map-pilot-missions").textContent = "The selected pilot left this snapshot.";
+  }
+  const fragment = document.createDocumentFragment();
+  for (const player of players) {
+    const details = pilotDetails[player.id];
+    const row = node("button", "map-pilot");
+    row.type = "button";
+    row.setAttribute("aria-pressed", String(player.id === selectedPilotId));
+    if (details?.gear_icon) {
+      const picture = node("img");
+      picture.src = details.gear_icon;
+      picture.alt = details.gear;
+      row.append(picture);
+    } else if (details) {
+      const missing = node("span", "hint", details.gear || "Unknown gear");
+      missing.title = details.gear_icon_error || "Gear image unavailable.";
+      row.append(missing);
+    }
+    const text = node("span");
+    text.append(node("strong", "", player.name || "Unnamed pilot"),
+      node("small", "hint", `Level ${details?.level ?? "unavailable"} (saved) / ${amount(player.hp)} / ${amount(player.max_hp)} HP (live)`),
+      node("small", "hint", details ? `Saved active quests: ${details.quests.join(", ") || "none"}`
+        : pilotDetails.error ? `Saved quests unavailable: ${pilotDetails.error}`
+        : pilotDetailsLoaded ? "Saved quests unavailable." : "Loading saved quests..."));
+    row.append(text);
+    row.onclick = () => {
+      selectedPilotId = player.id;
+      renderMapPilots();
+      loadPilotMissions(player.id);
+    };
+    fragment.append(row);
+  }
+  if (!players.length) fragment.append(node("p", "hint", "No pilots in this map snapshot."));
+  list.replaceChildren(fragment);
+}
+
+async function loadPilotMissions(characterId) {
+  const generation = ++pilotMissionRequest;
+  const target = $("#map-pilot-missions");
+  target.textContent = "Reading saved mission progress...";
+  try {
+    if (!state.api_features?.includes("mission-progress-v1")) throw new Error(mapUpdateRequired);
+    const data = await request(`/api/mission-progress?${new URLSearchParams({character_id: String(characterId)})}`);
+    if (generation !== pilotMissionRequest || selectedPilotId !== characterId) return;
+    renderMissionProgress(target, data.missions);
+  } catch (error) {
+    if (generation === pilotMissionRequest) target.textContent = `Mission progress unavailable: ${error.message}`;
+  }
+}
+
+async function loadMonsterDrops(monster) {
+  const generation = ++dropRequest;
+  const container = $("#map-drops");
+  if (!mapDetailsSupported()) {
+    container.textContent = `Drops unavailable. ${mapUpdateRequired}`;
+    return;
+  }
+  container.textContent = "Loading configured drops...";
+  try {
+    const data = await request(`/api/map-drops?${new URLSearchParams({kind: String(monster.kind)})}`);
+    if (generation !== dropRequest) return;
+    const fragment = document.createDocumentFragment();
+    for (const drop of data.drops) {
+      const row = node("div", "map-drop");
+      const chance = Math.min(100, Math.max(0, drop.probability / 10000));
+      const dropType = drop.drop_type === 0 ? "Normal drop"
+        : drop.drop_type === 1 ? "Infinity stage clear" : `Drop type ${drop.drop_type}`;
+      if (drop.icon) {
+        const picture = node("img");
+        picture.src = drop.icon;
+        picture.alt = "";
+        row.append(picture);
+      } else {
+        const missing = node("span", "hint", "?");
+        missing.title = drop.icon_error || "Item image unavailable.";
+        row.append(missing);
+      }
+      const text = node("span");
+      text.append(node("strong", "", drop.name),
+        node("small", "hint", `${chance.toLocaleString(undefined, {maximumFractionDigits: 4})}% base / quantity ${drop.min_count}-${drop.max_count}`
+          + (drop.quest_id ? ` / Quest: ${drop.quest_name}` : ` / ${dropType}`)));
+      row.append(text);
+      fragment.append(row);
+    }
+    if (!data.drops.length) fragment.append(node("p", "hint", "No configured item drops for this NPC."));
+    container.replaceChildren(fragment);
+  } catch (error) {
+    if (generation === dropRequest) container.textContent = `Drops unavailable: ${error.message}`;
+  }
+}
+
 function mapTransform() {
   const canvas = $("#world-map");
   const padding = 44;
-  const scale = mapData ? Math.min((canvas.width - 2 * padding) / mapData.world_width,
-    (canvas.height - 2 * padding) / mapData.world_height) : 1;
-  const left = mapData ? (canvas.width - mapData.world_width * scale) / 2 : padding;
-  const top = mapData ? (canvas.height - mapData.world_height * scale) / 2 : padding;
-  return {scale, left, top};
+  const size = Math.min(canvas.width - 2 * padding, canvas.height - 2 * padding);
+  return {size, left: (canvas.width - size) / 2, top: (canvas.height - size) / 2};
+}
+
+function mapPoint(entity) {
+  const {size, left, top} = mapTransform();
+  if (mapData.map_id === 1001 || mapData.map_id === 1002) {
+    const xMax = mapData.map_id === 1001 ? 2791 : 2795;
+    const zMin = mapData.map_id === 1001 ? 1756 : 1762;
+    return {x: left + (xMax - entity.x) / 1036 * size, y: top + (entity.z - zMin) / 1042 * size};
+  }
+  return {x: left + (1 - entity.x / 10240) * size, y: top + entity.z / 10240 * size};
 }
 
 function drawWorldMap() {
@@ -148,38 +353,42 @@ function drawWorldMap() {
     context.fillText("No live map snapshot", canvas.width / 2, canvas.height / 2);
     return;
   }
-  const {scale, left, top} = mapTransform();
-  const width = mapData.world_width * scale;
-  const height = mapData.world_height * scale;
+  const {size, left, top} = mapTransform();
+  if (mapImage) context.drawImage(mapImage, left, top, size, size);
   context.lineWidth = 1;
-  context.strokeStyle = "#243444";
+  context.strokeStyle = mapImage ? "#24344488" : "#243444";
   context.textAlign = "center";
   for (let i = 0; i <= 8; i++) {
-    const x = left + width * i / 8;
-    const y = top + height * i / 8;
+    const x = left + size * i / 8;
+    const y = top + size * i / 8;
     context.beginPath();
     context.moveTo(x, top);
-    context.lineTo(x, top + height);
+    context.lineTo(x, top + size);
     context.moveTo(left, y);
-    context.lineTo(left + width, y);
+    context.lineTo(left + size, y);
     context.stroke();
-    context.fillText(Math.round(mapData.world_width * i / 8), x, top + height + 24);
+    const special = mapData.map_id === 1001 || mapData.map_id === 1002;
+    const xMax = mapData.map_id === 1001 ? 2791 : 2795;
+    const zMin = mapData.map_id === 1001 ? 1756 : 1762;
+    context.fillText(Math.round(special ? xMax - 1036 * i / 8 : 10240 * (1 - i / 8)), x, top + size + 24);
     context.textAlign = "right";
-    context.fillText(Math.round(mapData.world_height * (1 - i / 8)), left - 8, y + 5);
+    context.fillText(Math.round(special ? zMin + 1042 * i / 8 : 10240 * i / 8), left - 8, y + 5);
     context.textAlign = "center";
   }
+  context.save();
+  context.beginPath();
+  context.rect(left, top, size, size);
+  context.clip();
   context.fillStyle = "#ef8b79";
   context.beginPath();
   for (const monster of mapData.monsters) {
-    const x = left + monster.x * scale;
-    const y = top + height - monster.z * scale;
+    const {x, y} = mapPoint(monster);
     context.moveTo(x + 2.4, y);
     context.arc(x, y, 2.4, 0, Math.PI * 2);
   }
   context.fill();
   for (const player of mapData.players ?? (mapData.player ? [mapData.player] : [])) {
-    const x = left + player.x * scale;
-    const y = top + height - player.z * scale;
+    const {x, y} = mapPoint(player);
     context.fillStyle = "#73e5ce";
     context.strokeStyle = "#e4ecf4";
     context.beginPath();
@@ -196,9 +405,11 @@ function drawWorldMap() {
     context.strokeStyle = "#f4c368";
     context.lineWidth = 3;
     context.beginPath();
-    context.arc(left + selected.x * scale, top + height - selected.z * scale, 11, 0, Math.PI * 2);
+    const {x, y} = mapPoint(selected);
+    context.arc(x, y, 11, 0, Math.PI * 2);
     context.stroke();
   }
+  context.restore();
 }
 
 function renderMapNpcs() {
@@ -210,6 +421,8 @@ function renderMapNpcs() {
   const selected = monsters.find((entry) => entry.id === selectedMonster?.id && entry.kind === selectedMonster.kind);
   if (selectedMonster && !selected) {
     selectedMonster = null;
+    dropRequest++;
+    $("#map-drops").textContent = "The selected NPC left this snapshot.";
     $("#map-selection-status").textContent = "The selected NPC left this snapshot.";
   } else {
     $("#map-selection-status").textContent = selected
@@ -222,9 +435,10 @@ function renderMapNpcs() {
     const button = node("button", "map-npc");
     button.type = "button";
     button.dataset.monsterId = monster.id;
+    button.dataset.monsterKind = monster.kind;
     button.setAttribute("aria-pressed", String(selectedMonster?.id === monster.id && selectedMonster.kind === monster.kind));
     const caption = node("span");
-    caption.append(node("strong", "", name), node("small", "hint", `Type ${monster.kind} / #${monster.id}`));
+    caption.append(node("strong", "", name));
     const health = node("span", "npc-health");
     health.append(node("span", "", `${amount(monster.hp)} / ${amount(monster.max_hp)} HP`));
     const bar = node("progress");
@@ -232,40 +446,60 @@ function renderMapNpcs() {
     bar.setAttribute("aria-label", `${name} health`);
     health.append(bar);
     button.append(caption, health);
-    button.onclick = () => {
-      selectedMonster = {id: monster.id, kind: monster.kind};
-      renderMapNpcs();
-      drawWorldMap();
-    };
+    button.onclick = () => selectMapMonster(monster);
     fragment.append(button);
   }
   if (!fragment.childNodes.length) fragment.append(node("p", "hint", monsters.length ? "No NPCs match your filter." : "No NPCs in this map snapshot."));
   list.replaceChildren(fragment);
 }
 
+function selectMapMonster(monster, scroll = false) {
+  const changed = selectedMonster?.id !== monster.id || selectedMonster.kind !== monster.kind;
+  selectedMonster = {id: monster.id, kind: monster.kind};
+  if (scroll && ![...$("#map-npc-list").querySelectorAll(".map-npc")].some((button) =>
+    Number(button.dataset.monsterId) === monster.id && Number(button.dataset.monsterKind) === monster.kind)) {
+    $("#map-npc-search").value = "";
+    renderMapNpcs();
+  }
+  $("#map-selection-status").textContent = `${mapCatalogue?.monsters[monster.kind] ?? "Unnamed NPC"} / ${amount(monster.hp)} / ${amount(monster.max_hp)} HP`;
+  for (const button of $("#map-npc-list").querySelectorAll(".map-npc")) {
+    const active = Number(button.dataset.monsterId) === monster.id && Number(button.dataset.monsterKind) === monster.kind;
+    button.setAttribute("aria-pressed", String(active));
+    if (active && scroll) button.scrollIntoView({block: "nearest"});
+  }
+  if (changed) loadMonsterDrops(monster);
+  drawWorldMap();
+}
+
 $("#map-npc-search").oninput = renderMapNpcs;
 
-$("#world-map").onpointermove = (event) => {
-  const tooltip = $("#map-tooltip");
-  if (!mapData) return;
+function mapMonsterAt(event) {
+  if (!mapData) return null;
   const canvas = event.currentTarget;
   const bounds = canvas.getBoundingClientRect();
   const mouseX = (event.clientX - bounds.left) * canvas.width / bounds.width;
   const mouseY = (event.clientY - bounds.top) * canvas.height / bounds.height;
-  const {scale, left, top} = mapTransform();
+  const {size, left, top} = mapTransform();
+  if (mouseX < left || mouseX > left + size || mouseY < top || mouseY > top + size) return null;
   let nearest;
   let distance = (10 * canvas.width / bounds.width) ** 2;
   for (const monster of mapData.monsters) {
-    const x = left + monster.x * scale;
-    const y = top + (mapData.world_height - monster.z) * scale;
+    const {x, y} = mapPoint(monster);
     const candidate = (mouseX - x) ** 2 + (mouseY - y) ** 2;
     if (candidate < distance) {
       nearest = monster;
       distance = candidate;
     }
   }
+  return nearest;
+}
+
+$("#world-map").onpointermove = (event) => {
+  const tooltip = $("#map-tooltip");
+  const nearest = mapMonsterAt(event);
   tooltip.hidden = !nearest;
   if (!nearest) return;
+  const bounds = event.currentTarget.getBoundingClientRect();
   tooltip.textContent = `${mapCatalogue?.monsters[nearest.kind] ?? "Unknown monster"}`
     + `\nType ${nearest.kind} / index ${nearest.id}\nX ${nearest.x.toFixed(1)}, Z ${nearest.z.toFixed(1)}`
     + `\nHP ${amount(nearest.hp)} / ${amount(nearest.max_hp)}`
@@ -273,8 +507,12 @@ $("#world-map").onpointermove = (event) => {
   tooltip.style.left = `${Math.max(0, Math.min(event.clientX - bounds.left + 12, bounds.width - 270))}px`;
   tooltip.style.top = `${Math.max(0, event.clientY - bounds.top - 75)}px`;
 };
+$("#world-map").onclick = (event) => {
+  const monster = mapMonsterAt(event);
+  if (monster) selectMapMonster(monster, true);
+};
 $("#world-map").onpointerleave = () => { $("#map-tooltip").hidden = true; };
-$("#refresh-map").onclick = () => { mapUnavailable = false; loadWorldMap(); };
+$("#refresh-map").onclick = () => { mapUnavailable = false; loadWorldMap(true); };
 for (const selector of ["#map-follow", "#map-id", "#map-channel"]) {
   $(selector).onchange = () => {
     $("#map-id").disabled = $("#map-follow").checked;
@@ -283,6 +521,7 @@ for (const selector of ["#map-follow", "#map-id", "#map-channel"]) {
   };
 }
 $("#map-auto").onchange = scheduleMapRefresh;
+$("#map-interval").oninput = scheduleMapRefresh;
 document.addEventListener("visibilitychange", () => {
   clearTimeout(mapTimer);
   if (!document.hidden && location.hash === "#map") loadWorldMap();

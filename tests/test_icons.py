@@ -1,12 +1,15 @@
 import base64
 import io
 import struct
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
 
-from openrivals.icons import IconError, item_icon, pilot_options, texture_entries
+from openrivals.icons import IconError, item_icon, map_texture, pilot_options, texture_entries
 
 
 def texture(name, image):
@@ -56,3 +59,22 @@ class IconTests(unittest.TestCase):
         self.assertEqual([(entry["face"], entry["gender"]) for entry in portraits],
                          [(start + index, gender) for gender, start in (("Female", 0), ("Male", 100)) for index in range(5)])
         self.assertTrue(all(entry["image"].startswith("data:image/png;base64,") for entry in portraits))
+
+    def test_map_texture_reads_only_valid_native_texture_from_archive(self):
+        image = io.BytesIO()
+        Image.new("RGBA", (2, 2), "red").save(image, format="TGA")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            client = root / "runtime" / "ACEonline46"
+            client.mkdir(parents=True)
+            with zipfile.ZipFile(client / "archive.zip", "w") as archive:
+                archive.writestr("Res-Map/3003.tex", texture("3003", image.getvalue()))
+            map_texture.cache_clear()
+            self.addCleanup(map_texture.cache_clear)
+            with patch("openrivals.icons.ROOT", root):
+                self.assertTrue(map_texture(3003).startswith("data:image/png;base64,"))
+                with self.assertRaisesRegex(IconError, "unavailable"):
+                    map_texture(3004)
+                for bad in (True, "../3003", 0, 100000):
+                    with self.assertRaises(IconError):
+                        map_texture(bad)

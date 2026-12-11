@@ -124,7 +124,8 @@ class MonitorServiceTests(unittest.TestCase):
         for query in ({}, {"map_id": ["-1"]}, {"map_id": ["1.5"]}, {"map_id": ["65536"]},
                       {"map_id": ["1", "2"]}, {"map_id": ["1"], "channel": ["65535"]},
                       {"map_id": ["1"], "extra": ["1"]}, {"character_id": ["42"], "channel": ["1"]},
-                      {"character_id": ["4294967296"]}, {"map_id": ["1" * 5000]}, {"map_id": [""]}):
+                      {"character_id": ["4294967296"]}, {"map_id": ["1" * 5000]}, {"map_id": [""]},
+                      {"character_id": ["42"], "force": ["true"]}, {"character_id": ["42"], "force": ["1", "1"]}):
             with self.subTest(query=str(query)[:100]), self.assertRaises(ValidationError):
                 MapMonitor.selection(query)
         self.assertEqual(MapMonitor.selection({"character_id": ["42"]}), (42, 0, 0))
@@ -176,6 +177,23 @@ class MonitorServiceTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeSetupError, "test refused"):
                     monitor.snapshot({"character_id": ["42"]})
             self.assertEqual(connect.call_count, 1)
+
+    def test_force_bypasses_both_success_and_error_cache(self):
+        monitor = MapMonitor(Mock())
+        query = {"character_id": ["42"]}
+        with patch.object(monitor, "supported", return_value=True), \
+                patch("openrivals.map_monitor.packet_key", return_value=KEY), \
+                patch("openrivals.map_monitor.socket.create_connection"), \
+                patch("openrivals.map_monitor.MonitorConnection.snapshot",
+                      side_effect=[{"sampled_at": 1}, RuntimeSetupError("offline"), {"sampled_at": 2}]) as native:
+            self.assertEqual(monitor.snapshot(query)["sampled_at"], 1)
+            self.assertEqual(monitor.snapshot(query)["sampled_at"], 1)
+            with self.assertRaisesRegex(RuntimeSetupError, "offline"):
+                monitor.snapshot({**query, "force": ["1"]})
+            with self.assertRaisesRegex(RuntimeSetupError, "offline"):
+                monitor.snapshot(query)
+            self.assertEqual(monitor.snapshot({**query, "force": ["1"]})["sampled_at"], 2)
+            self.assertEqual(native.call_count, 3)
 
     def test_catalogue_loads_once_instead_of_querying_every_sample(self):
         database = Mock()

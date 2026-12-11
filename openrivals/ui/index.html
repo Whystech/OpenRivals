@@ -341,12 +341,12 @@
     </section>
     <section id="page-map" class="page" hidden>
       <div class="eyebrow">WORLD TOOLS / READ-ONLY TRACKING</div><h1>Live map.</h1>
-      <p class="intro">Server-side NPC positions, sampled every five seconds while this page is visible. No repeated SQL position queries.</p>
+      <p class="intro">Server-side NPC positions, sampled while this page is visible. No repeated SQL position queries.</p>
       <article class="card">
         <div class="toolbar"><h2 id="map-title">Selected pilot's map</h2><button id="refresh-map" class="secondary" type="button">Refresh map</button></div>
         <div class="map-controls">
-          <label class="inline-check"><input id="map-follow" type="checkbox" checked> Follow pilots</label>
-          <label class="inline-check"><input id="map-auto" type="checkbox" checked> Update every 5 seconds</label>
+          <label class="inline-check"><input id="map-follow" type="checkbox" checked> Follow pilot</label>
+          <label class="inline-check"><input id="map-auto" type="checkbox" checked> Update every <input id="map-interval" class="map-interval" type="number" min="1" max="300" step="1" value="5" aria-label="Map update interval in seconds"> seconds</label>
           <div><label for="map-id">Map</label><select id="map-id" disabled><option value="">Loading map names...</option></select></div>
           <div><label for="map-channel">Internal channel</label><input id="map-channel" type="number" min="0" max="65534" step="1" value="0" disabled></div>
         </div>
@@ -356,10 +356,18 @@
           <canvas id="world-map" width="1000" height="700" aria-label="Top-down live monster map"></canvas>
           <div id="map-tooltip" class="map-tooltip" hidden></div>
         </div>
+        <p id="map-texture-status" class="hint" role="status"></p>
+        <div class="toolbar map-roster-heading"><h2>Pilots on this map</h2></div>
+        <p class="hint">HP is live. Level and active quests are last-saved and may be out of date while playing.</p>
+        <div id="map-pilot-list" class="map-pilot-list"></div>
+        <div id="map-pilot-missions" class="mission-list" role="status">Select a pilot to inspect saved mission progress.</div>
+        <div class="toolbar map-roster-heading"><h2>Selected NPC drops</h2></div>
+        <p class="hint">Base chances before bonuses and world multipliers; quest drops require the relevant mission. Other drop conditions may apply.</p>
+        <div id="map-drops" class="map-drops" role="status">Select an NPC to see its drops.</div>
         <div class="toolbar map-roster-heading"><h2>NPCs on this map</h2><span id="map-selection-status" class="hint">Select an NPC to mark it in gold.</span></div>
-        <label for="map-npc-search">Filter NPCs</label><input id="map-npc-search" type="search" placeholder="Name, type or runtime index">
+        <label for="map-npc-search">Filter NPCs</label><input id="map-npc-search" type="search" placeholder="NPC name">
         <div id="map-npc-list" class="map-npc-list" role="group" aria-label="Live NPCs and health"></div>
-        <p class="hint">Top-down X/Z coordinates; altitude is not shown. Follow pilots prefers the selected profile's online character, otherwise follows an online pilot, including other gear slots. Cyan markers show every online pilot on that map/channel. Manual mode can inspect another map. Hover an NPC or select its health row below to inspect it. Counts are live entities, not spawn capacity.</p>
+        <p class="hint">Top-down X/Z coordinates; altitude is not shown. Follow pilot prefers the selected profile's online character, otherwise follows an online pilot, including other gear slots. Cyan markers show every online pilot on that map/channel. Manual mode can inspect another map. Click an NPC or select its health row below to inspect it. Counts are live entities, not spawn capacity.</p>
       </article>
     </section>
     <section id="page-workshop" class="page" hidden>
@@ -416,6 +424,9 @@
         <label for="progression-character">Account character</label><select id="progression-character" disabled><option>Loading account characters...</option></select>
         <p id="progression-status" class="hint" role="status">Select a character to inspect progression.</p>
         <div id="progression-stats" class="progression-stats"></div>
+        <div class="section-title"><h2>Active missions</h2><span>SAVED PROGRESS</span></div>
+        <p class="hint">Last-saved mission and cargo data can lag while playing. Some objectives cannot be tracked from the database.</p>
+        <div id="progression-missions" class="mission-list" role="status">Select a character to inspect missions.</div>
         <form id="progression-form">
           <fieldset id="progression-fields" disabled>
             <legend>Offline progression editor</legend>
