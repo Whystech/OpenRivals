@@ -5,8 +5,8 @@ Integration: ``Installation().refresh()`` performs read-only checks. Call
 Install/Repair action, then poll ``status()`` (or ``wait()`` in tests). All
 snapshots are JSON-safe and contain only fixed, credential-free messages.
 Launch controls must be disabled while status is ``in_progress``. The existing
-runtime/firewall policy is loopback-only: Host/Join networking is NOT installed
-or advertised as working by this component.
+SQL listener remains loopback-only. No application firewall blocks are required
+for setup or startup; Windows Firewall still controls incoming friend connections.
 
 SQL media must be the full offline SQL Server 2022 Express SQLEXPR installer,
 not the small web/downloader bootstrap. The fixed helper checks its signature
@@ -49,7 +49,7 @@ MESSAGES = {
     "sql_stopped": "The dedicated OPENRIVALS SQL service is stopped. Click Install / Repair and approve starting it.",
     "sql_start": "Requesting UAC to start only the dedicated OPENRIVALS SQL service.",
     "approval": "Install needs explicit permission to request Windows administrator approval.",
-    "system": "Requesting UAC for the fixed SQL/firewall setup helper only.",
+    "system": "Requesting UAC for the SQL and prerequisite setup helper only.",
     "restore": "Restoring the packaged databases without replacing existing databases.",
     "clean": "Preparing only the fresh databases restored by this operation.",
     "runtime": "Preparing local runtime configuration and preserving existing saves.",
@@ -63,7 +63,7 @@ MESSAGES = {
     "restore_failed": "Database restore did not complete. Existing databases were preserved; inspect partial restores manually before retrying.",
     "clean_failed": "Fresh database preparation did not complete. No automatic cleanup retry is allowed; manual recovery is required.",
     "runtime_failed": "Runtime configuration failed. Saves were not reset. Check private configuration and SQL permissions before retrying.",
-    "verify_failed": "Final checks failed. Setup is not ready; check SQL, firewall and runtime configuration.",
+    "verify_failed": "Final checks failed. Setup is not ready; check SQL and runtime configuration.",
 }
 
 

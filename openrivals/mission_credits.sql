@@ -7,8 +7,11 @@ BEGIN
         Enabled bit NOT NULL DEFAULT 0,
         Percentage int NOT NULL DEFAULT 100 CHECK (Percentage BETWEEN 0 AND 1000)
     );
-    INSERT INTO dbo.OpenRivalsMissionCreditConfig (ID) VALUES (1);
 END;
+INSERT dbo.OpenRivalsMissionCreditConfig(ID)
+    SELECT 1 WHERE NOT EXISTS (
+        SELECT 1 FROM dbo.OpenRivalsMissionCreditConfig WITH (UPDLOCK,HOLDLOCK) WHERE ID=1
+    );
 IF OBJECT_ID('dbo.OpenRivalsMissionCreditWallet','U') IS NULL
     CREATE TABLE dbo.OpenRivalsMissionCreditWallet (
         AccountUniqueNumber int NOT NULL PRIMARY KEY,

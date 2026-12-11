@@ -13,14 +13,14 @@ paired multiplayer uses cryptography for its local TLS identity.
 
 ## Windows download
 
-The **private v0.2.5 full release** includes the exact deployed client assets,
+The **private v0.2.6 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.2.5.exe` and **every**
-   `OpenRivals-0.2.5-runtime.partNNN` asset from the private release into the
+1. Download `OpenRivals-Setup-0.2.6.exe` and **every**
+   `OpenRivals-0.2.6-runtime.partNNN` asset from the private release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -233,7 +233,12 @@ unverifiable identities fail closed with an explicit error. Recovery uses the
 existing PID-scoped native-window shutdown in reverse dependency order, never a
 name-based kill or forced termination.
 
-Detected leftovers block ordinary startup, client launch and offline mutations.
+After acquiring the single-panel lock, startup automatically attempts graceful
+cleanup of verified leftovers before publishing the dashboard URL. A surviving
+native client blocks automatic recovery. Cleanup failures are logged and exposed
+in server status, leaving recovery controls available instead of starting duplicates.
+Normal panel close includes detected leftovers as well as managed children.
+Remaining detected leftovers block ordinary server startup, client launch and offline mutations.
 Restart begins only after all verified processes close successfully, then runs
 normal preflight and native map-readiness checks with saved NPC settings. A stop
 or panel-close request cancels a queued restart. Windows job objects still cover
@@ -362,17 +367,16 @@ paired-session worker share this history.
 ### Host/Join and automatic local saves
 
 Both PCs need the same prepared build and compatible database templates/timezone.
-Solo play requires neither multiplayer hosting nor inbound port opening.
-In **Play**, **Hosting access** defaults to **Local only**: **Host this world**
-binds its peer listener only to `127.0.0.1:15105`, with no peer firewall check,
-UAC request or firewall-rule change. This listener cannot accept other PCs.
-For friends on the LAN, choose **Local network**, select an assigned private LAN
-IPv4 address and click **Host this world**. Windows permission, if needed, adds
-only the encrypted peer listener on TCP 15105, scoped to Private/LocalSubnet by
-default. For Internet friends, explicitly select **Internet friends**:
-the peer rule accepts remote addresses on the selected local interface, still
-only on the Windows Private profile and TCP 15105. Approve Windows permission
-when changing scope. Forward router TCP 15105 to that PC and share the public
+The dashboard has one home world. Once all native maps are ready, server startup
+opens the pinned-TLS friend listener on `0.0.0.0:15105`; a listener failure is a
+visible startup failure and stops the native processes normally. Native shutdown,
+cancelled startup and startup failures also close the friend listener. Connected
+guests must leave before an ordinary Stop or Join operation.
+There is no Local/Remote world selector, separate Host button, hosting-access
+dropdown or application-managed firewall prerequisite. Windows Firewall remains
+enabled or disabled according to the user's system policy; the application does
+not change that policy. It may be necessary to allow TCP 15105 normally.
+For internet friends, forward router TCP 15105 to that PC and share the public
 IPv4 address or a DNS name pointing to it. CGNAT/double NAT, ISP filters and routing can prevent reachability;
 the application does not reconfigure routers or disable Windows Firewall.
 
@@ -593,7 +597,7 @@ directory as private. The isolated browser profile also lives there.
   starter equipment. Repeating creation for the same profile does not duplicate it.
 - Read-only real inventory for the selected linked pilot, with item names,
   quantities, equipped slots and enchant counts.
-- Persistent selection of a pilot and local/remote world.
+- Persistent pilot selection and one home world, with temporary address-based friend visits.
 - Add/edit world addresses, login ports and installation paths.
 - Validated local XP, drop and SPI **rate presets** (0.1-1000).
 - Remote worlds explicitly use host-controlled rates.
@@ -845,7 +849,7 @@ returns the expected three-column balance response, charges the full purchase
 total under an account lock, and leaves item delivery to FieldServer rather
 than also calling the separate, offline web-shop item injector.
 
-**World tools > Worlds & multipliers > NPC spawning** independently controls ordinary NPC respawn
+**World tools > Home world & multipliers > NPC spawning** independently controls ordinary NPC respawn
 speed (0.1-20x) and population (0.1-50x). Sliders include exact numeric entry;
 XP/drop/SPI sliders remain saved presets, not applied game rates.
 Defaults preserve the original behavior.
@@ -953,10 +957,11 @@ The process job prevents orphan servers if the panel crashes, but crash cleanup
 is not a substitute for graceful shutdown and could lose unsaved game state.
 
 SQL service enumeration happens at panel startup; restart after installing
-SQL Server. Database readiness and characters are checked live. Remote worlds
-never query the local game database and cannot create/import pilots yet. All
-local world presets currently share the one local database; independent realms
-and save transfer remain future work.
+SQL Server. Database readiness and characters are checked live. The home world
+uses the one local database set; friend visits are temporary address-based
+sessions, not alternate world presets. Settings migration preserves old presets
+under `legacy_worlds`, retains home-world tuning and pilots, and selects the
+bundled home world even if its old type was accidentally changed to Remote.
 
 ## Supplied files
 
@@ -1057,16 +1062,17 @@ python -c "from openrivals.database import Database; Database().initialize()"
 ```
 
 The installed engine is the initial SQL Server 2022 release. Apply Microsoft
-updates before any future network exposure. The existing isolation is deliberate.
+updates before any future network exposure. SQL's loopback binding is retained.
 
 ## Managed local runtime
 
-This machine's runtime has been prepared with approval. The supplied binaries
-bind game sockets to wildcard IPv4 addresses, so program-specific inbound and
-outbound firewall blocks restrict the five executables to loopback traffic.
-Startup verifies these rules and SQL listener isolation; do not remove them to
-make multiplayer work. Host/Join uses a separate pinned-TLS listener instead;
-native game connections still terminate on loopback.
+The supplied binaries bind game sockets to wildcard IPv4 addresses. Mandatory
+program-specific inbound/outbound blocks have been removed: normal-user startup
+does not query firewall policy and does not fail because a NetSecurity firewall
+query requires administrator rights. Windows Firewall still controls exposure.
+Friends use only the separate pinned-TLS listener on TCP 15105; never forward
+SQL or native game ports. SQL listener isolation and prerequisite files are
+still verified before startup.
 
 On another installation, first inspect the administrative setup script, then
 run it from an elevated Windows PowerShell with explicit administrator approval:
@@ -1075,20 +1081,23 @@ run it from an elevated Windows PowerShell with explicit administrator approval:
 .\openrivals\setup_local_runtime.ps1 -ProjectRoot "C:\ACE Online\OpenRivals" -Mode Apply
 ```
 
-For experimental client launch, include `-Client` to isolate both engine
-variants and the updater too. An already prepared installation can add those
-firewall rules without changing or restarting SQL:
+Include `-Client` to check both engine variants and the updater too. To remove
+legacy local-only block rules without changing or restarting SQL:
 
 ```powershell
 .\openrivals\setup_local_runtime.ps1 -ProjectRoot "C:\ACE Online\OpenRivals" -Mode Apply -Client -FirewallOnly
 ```
 
 Both apply modes require administrator approval and stopped game servers.
-Use `-Mode Check -Client` for a read-only isolation check.
+Only legacy rules in the OpenRivals local-runtime group whose executable path
+matches this installation are removed. Rules for other installations, unrelated
+rules and Windows Firewall profiles are not changed.
+Use `-Mode Check -Client` for a read-only prerequisite/SQL check without firewall
+policy access.
 
 It changes only the dedicated SQL instance's networking/authentication, restarts
-that service, protects private configuration and installs the game firewall
-blocks. The panel never elevates itself. Once the dedicated databases are
+that service, protects private configuration and removes matching legacy block
+rules. The panel never elevates itself. Once the dedicated databases are
 prepared, finish configuration from a normal terminal with all game servers
 stopped:
 

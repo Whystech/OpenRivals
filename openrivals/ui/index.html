@@ -54,14 +54,14 @@
       </div>
       <div class="context-choice">
         <svg class="icon context-world-icon" aria-hidden="true"><use href="#icon-world"/></svg>
-        <div><label for="world-select">Selected world</label><select id="world-select"></select><p id="world-summary" class="summary"></p></div>
+        <div class="home-world-context"><span class="summary">Home world</span><strong id="home-world-name"></strong></div>
       </div>
     </div>
     <nav class="section-tabs" data-section-group="saves" aria-label="Pilot and save sections" hidden>
       <a href="#pilots" data-page="pilots">Pilots &amp; profiles</a><a href="#gears" data-page="gears">Gears &amp; progression</a><a href="#inventory" data-page="inventory">Equipment &amp; inventory</a><a href="#workshop" data-page="workshop">Add items &amp; currency</a>
     </nav>
     <nav class="section-tabs" data-section-group="world" aria-label="World tool sections" hidden>
-      <a href="#worlds" data-page="worlds">Worlds &amp; multipliers</a><a href="#map" data-page="map">Live map</a><a href="#economy" data-page="economy">Rewards &amp; economy</a>
+      <a href="#worlds" data-page="worlds">Home world &amp; multipliers</a><a href="#map" data-page="map">Live map</a><a href="#economy" data-page="economy">Rewards &amp; economy</a>
     </nav>
     <section id="page-play" class="page">
       <div class="hero">
@@ -71,7 +71,7 @@
         <div class="orbit-art" aria-hidden="true"><div class="orbit one"></div><div class="orbit two"></div><div class="planet"></div><div class="ship"></div></div>
       </div>
       <article class="launch-bar card">
-        <div><div class="eyebrow">FLIGHT DECK</div><h2 id="active-pilot-name">Choose your pilot</h2><p id="launch-reason">Checking local installation...</p><p id="client-message" class="hint" role="status">Reading client status...</p></div>
+        <div><div class="eyebrow">FLIGHT DECK</div><h2 id="active-pilot-name">Choose your pilot</h2><p id="launch-reason">Checking local installation...</p><a id="create-game-pilot-help" class="text-link" href="#pilots" hidden>Create a game pilot &rarr;</a><p id="client-message" class="hint" role="status">Reading client status...</p></div>
         <button id="launch-client" class="primary launch-action" disabled><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Launch client</button>
       </article>
       <article class="card portable-controls" id="multiplayer-card">
@@ -79,21 +79,19 @@
         <p id="multiplayer-status" class="hint" role="status">Checking automatic checkpoint support...</p>
         <div class="multiplayer-columns">
           <div>
-            <label for="host-access">Hosting access</label>
-            <select id="host-access"><option value="local">Local only - no open ports</option><option value="lan">Local network</option><option value="internet">Internet friends</option></select>
-            <div id="host-network" hidden>
-              <label for="host-address">Network address</label><select id="host-address"></select>
-              <label class="inline-check"><input id="approve-peer" type="checkbox"> Allow Windows firewall setup if needed.</label>
-            </div>
-            <button id="host-world" class="secondary" disabled>Host this world</button>
-            <button id="stop-hosting" class="quiet" disabled hidden>Stop hosting</button>
+            <p>Starting your game servers also hosts your home world for friends. No separate hosting mode is needed.</p>
+            <a href="#setup" class="secondary">Game server controls</a>
             <div id="host-share" hidden>
               <label for="host-join-address">Local network address</label><input id="host-join-address" readonly>
             </div>
-            <p id="internet-host-help" class="hint" hidden>Forward TCP 15105 to this PC. Friends use your public IP or domain name. CGNAT may prevent hosting.</p>
+            <div class="multiplayer-network-notes hint">
+              <p>For LAN play, Windows Firewall may need to allow OpenRivals on TCP 15105.</p>
+              <p>For internet play, forward TCP 15105 to this PC and share your public IP or domain name. CGNAT may prevent hosting.</p>
+              <p>Do not forward SQL or native game ports.</p>
+            </div>
           </div>
           <div>
-            <label for="join-address">Host address</label><input id="join-address" type="text" maxlength="253" placeholder="192.168.1.10 or openrivals.com" autocomplete="off" spellcheck="false">
+            <div class="join-address-field"><label for="join-address">Host address</label><input id="join-address" type="text" maxlength="253" placeholder="192.168.1.10 or openrivals.com" autocomplete="off" spellcheck="false"></div>
             <button id="join-world" class="primary" disabled>Join</button>
             <p class="hint">Exit the game before joining.</p>
           </div>
@@ -116,7 +114,7 @@
           <div class="quick-links"><a class="secondary" href="#setup">Server controls</a><a class="secondary" href="#map">Live map</a><a class="text-link" href="#display">Client display &rarr;</a></div>
         </article>
       </div>
-      <div class="notice"><strong>Your local pilot is authoritative.</strong> Use the paired Host/Join controls for automatic save transfer. Never copy a host's database over your own installation. Keep the panel open while playing remotely.</div>
+      <div class="notice"><strong>Your local pilot is authoritative.</strong> Address + Join handles automatic save transfer. Starting game servers also accepts friend connections when Windows Firewall and network settings allow them. Never copy a host's database over your own installation. Keep the panel open while playing remotely.</div>
     </section>
     <section id="page-events" class="page" hidden>
       <div class="event-hero card">
@@ -242,7 +240,7 @@
           <label for="pilot-name">Pilot name</label><input id="pilot-name" name="name" maxlength="20" pattern="[A-Za-z0-9_\-]+" required placeholder="e.g. Maverick">
           <input id="pilot-gear" name="gear" type="hidden" value="I-Gear">
           <label for="pilot-faction">Preferred nation</label><select id="pilot-faction" name="faction"><option>Undecided</option><option>BCU</option><option>ANI</option></select>
-          <label>Pilot portrait (sets gender)</label><input id="pilot-gender" name="gender" type="hidden" value="Male">
+          <label>Pilot portrait</label><input id="pilot-gender" name="gender" type="hidden" value="Male">
           <input id="pilot-face" type="hidden" name="pilot_face" value="100">
           <div id="portrait-pictures" class="picture-choices portrait-choices" role="group" aria-label="Pilot portraits"></div>
           <p id="pilot-picture-status" class="hint" role="status">Edit a pilot to load its native pictures.</p>
@@ -254,23 +252,20 @@
       </div>
     </section>
     <section id="page-worlds" class="page" hidden>
-      <div class="eyebrow">WORLD TOOLS</div><h1>Worlds &amp; multipliers.</h1>
-      <p class="intro">An offline home world, or a destination hosted by a friend. Remote hosts control their own rates.</p>
-      <div class="editor-grid">
-        <div><div id="world-list" class="stack"></div><button id="new-world" class="secondary">+ Add a world</button></div>
+      <div class="eyebrow">WORLD TOOLS</div><h1>Home world &amp; multipliers.</h1>
+      <p class="intro">One home world on this PC, whether playing alone or hosting friends. Visit a friend's world through address + Join on Play.</p>
+      <div>
         <form id="world-form" class="card">
-          <h2 id="world-form-title">World settings</h2>
+          <h2 id="world-form-title">Home world settings</h2>
           <input type="hidden" name="id">
+          <input type="hidden" name="kind" value="local">
+          <input type="hidden" name="host" value="127.0.0.1">
+          <input type="hidden" name="port" value="15100">
           <label for="world-name">World name</label><input id="world-name" name="name" maxlength="80" required>
-          <label for="world-type">World type</label><select id="world-type" name="kind"><option value="local">Local / offline</option><option value="remote">Remote / friend</option></select>
-          <div class="input-pair">
-            <div><label for="world-host">Server address</label><input id="world-host" name="host" required placeholder="192.168.1.100"></div>
-            <div><label for="world-port">Login port</label><input id="world-port" name="port" type="number" min="1" max="65535" required></div>
-          </div>
-          <p class="hint">The managed offline runtime uses 127.0.0.1:15100. Saving a world preset does not reconfigure the bundled servers or create a separate realm.</p>
+          <p class="hint">This installation always manages the same home-world databases and native servers. Changing its name does not create another realm.</p>
           <details class="advanced-settings"><summary>Installation paths</summary>
-            <label for="client-path">Client folder</label><input id="client-path" name="client_path" required>
-            <label for="server-path">Server folder</label><input id="server-path" name="server_path" required>
+            <label for="client-path">Client folder</label><input id="client-path" name="client_path" readonly>
+            <label for="server-path">Server folder</label><input id="server-path" name="server_path" readonly>
           </details>
           <fieldset id="rates-fields">
             <legend>Local rate preset</legend>
@@ -292,7 +287,6 @@
             <p id="npc-update-status" class="hint" role="status" hidden></p>
             <p id="npc-applied" class="hint" role="status"></p>
           </fieldset>
-          <p id="remote-rates" class="hint" hidden>Rates are controlled by this world's host. Joining and save transfer are not connected yet.</p>
           <button class="primary" type="submit">Save world settings</button>
         </form>
       </div>
@@ -431,12 +425,13 @@
       </article>
     </section>
     <section id="page-inventory" class="page" hidden>
-      <div class="eyebrow">PILOTS &amp; SAVES / LOADOUT</div><h1>Equipment &amp; inventory</h1>
+      <div class="eyebrow">PILOTS &amp; SAVES / LOADOUT</div>
+      <div class="toolbar"><h1>Equipment &amp; inventory</h1><button id="refresh-inventory" class="secondary">Refresh inventory</button></div>
       <article id="inventory-empty" class="card empty-state">
-        <div class="empty-icon">[ / ]</div><h2>Loading inventory...</h2>
+        <div class="empty-icon">[ / ]</div><h2 id="inventory-empty-title">Loading inventory...</h2>
         <p id="inventory-message" role="status">Select a pilot with a real game character to view its equipment and cargo.</p>      </article>
       <div id="inventory-content" hidden>
-        <div class="toolbar"><h2 id="inventory-title"></h2><button id="refresh-inventory" class="secondary">Refresh inventory</button></div>
+        <div class="toolbar"><h2 id="inventory-title"></h2></div>
         <section class="card account-inventory" aria-labelledby="inventory-slots-title">
          <div class="section-title"><h2 id="inventory-slots-title">Account gear slots</h2><span id="inventory-slot-count"></span></div>
          <p class="hint">This EP4.6 build supports three character slots, not one slot per gear class. Select a character to inspect its own saved loadout, cargo and warehouse compartment. Slots are not restricted to a particular gear class.</p>
@@ -517,12 +512,12 @@
           <input id="sql-installer-path" type="text" placeholder="Absolute path if offline media is not bundled" autocomplete="off">
           <p class="hint">Needed only when the dedicated SQL instance is missing. Setup verifies Microsoft's signature before requesting installation. No guessed download or unrelated SQL-instance changes.</p>
         </details>
-        <label class="setup-approval"><input id="approve-setup" type="checkbox"> I approve requesting Windows administrator permission for prerequisite/service/firewall setup.</label>
+        <p class="hint">Choose Install / set up to begin. Windows will request administrator permission if required.</p>
         <div class="server-buttons">
           <button id="check-installation" class="secondary" disabled>Check setup</button>
           <button id="install-runtime" class="primary" disabled>Install / set up</button>
         </div>
-        <p class="hint">The full Windows release bundles Python, matching client/server files, clean database seeds and Microsoft offline SQL/legacy DirectX media. Use its Setup executable with all release parts together. This dashboard handles first-run prerequisites after Windows administrator approval; a reboot may be needed. Device policies may block execution. Clean-Windows acceptance remains unverified. Setup does not enable LAN hosting.</p>
+        <p class="hint">The full Windows release bundles Python, matching client/server files, clean database seeds and Microsoft offline SQL/legacy DirectX media. Use its Setup executable with all release parts together. This dashboard handles first-run prerequisites after Windows administrator approval; a reboot may be needed. Device policies may block execution. Clean-Windows acceptance remains unverified. Setup does not change Windows Firewall; starting game servers enables friend connections when network permissions allow.</p>
       </article>
       <article class="card server-control">
         <div class="toolbar"><h2>Local server runtime</h2><span id="server-status" class="status pending">STOPPED</span></div>
@@ -540,7 +535,7 @@
           <button id="restart-servers" class="secondary" disabled>Restart game servers</button>
           <a class="secondary" href="#play">Back to launch</a>
         </div>
-        <p class="hint">Exit the game normally before stopping its servers or the panel. Local isolation remains in place; these controls do not enable remote hosting.</p>
+        <p class="hint">Exit the game normally before stopping its servers or the panel. Starting servers also hosts friend connections on TCP 15105; stopping servers closes that listener. Connected guests must leave first.</p>
         <p class="hint">After an unsafe dashboard exit, leftover servers from this installation are detected automatically. Stop all closes them normally; Restart starts a fresh run only after shutdown succeeds. SQL and unrelated processes are not stopped.</p>
         <details class="advanced-settings"><summary>Managed processes</summary><ul id="server-processes" class="hint"></ul></details>
       </article>

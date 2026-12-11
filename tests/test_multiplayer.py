@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from openrivals.multiplayer import AwayPilot, HostedPilots
 from openrivals.client import encode_packet
-from openrivals.cooperative_runtime import CooperativeRuntime, prepare_peer_firewall
+from openrivals.cooperative_runtime import CooperativeRuntime
 from openrivals.native_save import NativeSaveError
 from openrivals.prepare_runtime import RuntimeSetupError
 from openrivals.peer_transport import PeerClient, PeerServer, Tunnel, peer_endpoint
@@ -132,25 +132,34 @@ class MultiplayerTests(unittest.TestCase):
             runtime.join_address(self.profile["id"], f"localhost:{port}")
         self.assertEqual(self.operations, [])
 
-    def test_local_hosting_binds_only_loopback_without_firewall_or_network_detection(self):
+    def test_home_world_hosting_binds_all_ipv4_interfaces_without_firewall_setup(self):
         runtime = self.ip_runtime()
         runtime.servers.snapshot.return_value = {"state": "running"}
         with patch("openrivals.cooperative_runtime.supported", return_value=True), \
-                patch("openrivals.cooperative_runtime.prepare_peer_firewall") as firewall, \
-                patch("openrivals.cooperative_runtime.ipv4_addresses") as addresses, \
                 patch("openrivals.cooperative_runtime.PeerServer") as peer, \
-                patch("openrivals.cooperative_runtime.threading.Thread"):
-            runtime.host("", local_only=True)
-            self.assertEqual(peer.call_args.args[0], ("127.0.0.1", 15105))
-            firewall.assert_not_called()
-            addresses.assert_not_called()
-            self.assertTrue(runtime.status()["local_only"])
+                patch("openrivals.cooperative_runtime.threading.Thread") as thread:
+            runtime.host()
+            self.assertEqual(peer.call_args.args[0], ("0.0.0.0", 15105))
+            self.assertTrue(runtime.status()["hosting"])
+            thread.return_value.start.assert_called_once()
+            with self.assertRaisesRegex(ValidationError, "already hosting"):
+                runtime.host()
             runtime.stop_host()
             self.assertFalse(runtime.status()["hosting"])
-            self.assertFalse(runtime.status()["local_only"])
-            with self.assertRaises(ValidationError):
-                runtime.host("", internet=True, local_only=True)
             self.assertEqual(peer.call_count, 1)
+
+    def test_failed_friend_service_thread_does_not_leave_a_stale_host_or_listener(self):
+        runtime = self.ip_runtime()
+        runtime.servers.snapshot.return_value = {"state": "starting"}
+        with patch("openrivals.cooperative_runtime.supported", return_value=True), \
+                patch("openrivals.cooperative_runtime.PeerServer") as peer, \
+                patch("openrivals.cooperative_runtime.threading.Thread") as thread:
+            thread.return_value.start.side_effect = RuntimeError("thread unavailable")
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                runtime.host()
+            self.assertFalse(runtime.status()["hosting"])
+            self.assertIsNone(runtime.invitation)
+            peer.return_value.server_close.assert_called_once()
 
     def test_invalid_discovery_never_creates_trust_or_uploads_a_pilot(self):
         runtime = self.ip_runtime()
@@ -333,13 +342,6 @@ class PlayerTransportTests(unittest.TestCase):
                       "a" * 64 + ".com", "openrivals..com", "host\nname", "::1"):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 peer_endpoint(value)
-
-    def test_internet_firewall_scope_requires_explicit_host_option(self):
-        with patch("openrivals.cooperative_runtime.subprocess.run", return_value=Mock(returncode=0)) as run:
-            prepare_peer_firewall("192.168.1.10", False)
-            self.assertNotIn("-Internet", run.call_args.args[0])
-            prepare_peer_firewall("192.168.1.10", False, True)
-            self.assertIn("-Internet", run.call_args.args[0])
 
     def test_native_logout_is_checkpointed_before_forwarding_and_monitor_role_is_refused(self):
         key = bytes(range(128))

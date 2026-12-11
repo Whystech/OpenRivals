@@ -116,8 +116,7 @@ def clean_restored_templates(database):
                 (c.name LIKE '%Account%' OR c.name LIKE '%Password%' OR
                  c.name LIKE '%Email%' OR c.name LIKE '%IPAddr%');
             SELECT COUNT(*) AS count FROM sys.triggers WHERE parent_class=0;
-            SELECT (SELECT COUNT(*) FROM sys.foreign_keys) +
-                (SELECT COUNT(*) FROM sys.check_constraints) AS count;
+            SELECT COUNT(*) AS count FROM sys.foreign_keys;
             """,
         )
         if any(table[0]["count"] for table in sensitive):

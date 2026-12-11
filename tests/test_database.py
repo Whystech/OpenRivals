@@ -5,13 +5,35 @@ import re
 import subprocess
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from openrivals.database import Database, DatabaseError
 from openrivals.mission_credits import MissionCredits
+from openrivals.prepare_database import clean_restored_templates
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_fresh_cleanup_accepts_check_constraints_but_still_rejects_foreign_keys(self):
+        for foreign_keys in (0, 1):
+            with self.subTest(foreign_keys=foreign_keys):
+                mutations = []
+                def query(name, sql):
+                    if "user_access_desc FROM sys.databases" in sql:
+                        return [[{"user_access_desc": "RESTRICTED_USER"}], [{"count": 0}]]
+                    if "sys.columns" in sql:
+                        return [[{"count": 0}], [{"count": 0}],
+                                [{"count": foreign_keys + (19 if "sys.check_constraints" in sql else 0)}]]
+                    mutations.append(sql)
+                    return []
+                database = Mock(query=Mock(side_effect=query))
+                if foreign_keys:
+                    with self.assertRaisesRegex(DatabaseError, "constraints"):
+                        clean_restored_templates(database)
+                    self.assertEqual(mutations, [])
+                else:
+                    clean_restored_templates(database)
+                    self.assertEqual(sum("DELETE FROM " in sql for sql in mutations), 3)
+
     def test_character_wallet_rejects_invalid_edits_before_sql(self):
         with patch.object(Database, "query") as query:
             for character, currency, operation, value, expected in (
@@ -112,6 +134,40 @@ class DatabaseTests(unittest.TestCase):
                 with self.subTest(enabled=enabled, percentage=percentage), self.assertRaises(DatabaseError):
                     MissionCredits().configure(enabled, percentage)
             query.assert_not_called()
+
+@unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in temporary-table SQL test")
+class ConfigurationMigrationTests(unittest.TestCase):
+    def test_existing_empty_configurations_are_seeded_without_overwriting_saved_settings(self):
+        root = Path(__file__).parent.parent / "openrivals"
+        for filename, table, boundary, setting in (
+            ("market.sql", "OpenRivalsMarketConfig", "IF OBJECT_ID(N'dbo.OpenRivalsMarketStock'", "StockPerNation"),
+            ("mission_credits.sql", "OpenRivalsMissionCreditConfig", "IF OBJECT_ID('dbo.OpenRivalsMissionCreditWallet'", "Percentage"),
+            ("destruction_auction.sql", "OpenRivalsDestroyAuctionConfig",
+             "IF NOT EXISTS (SELECT 1 FROM sys.check_constraints", "SelectionPercent"),
+        ):
+            with self.subTest(filename=filename):
+                migration = (root / filename).read_text().split(boundary, 1)[0]
+                migration = migration.replace("BEGIN TRANSACTION;", "").replace("dbo." + table, "#Config")
+                migration = migration.replace("OBJECT_ID(N'#Config'", "OBJECT_ID(N'tempdb..#Config'")
+                migration = migration.replace("OBJECT_ID('#Config'", "OBJECT_ID('tempdb..#Config'")
+                rows = Database().query("master", f"""
+                    {migration}
+                    SELECT * FROM #Config;
+                    DELETE FROM #Config;
+                    EXEC sys.sp_executesql @migration;
+                    SELECT * FROM #Config;
+                    UPDATE #Config SET {setting}=17, Enabled=1-Enabled;
+                    SELECT * FROM #Config;
+                    EXEC sys.sp_executesql @migration;
+                    SELECT * FROM #Config;
+                    DROP TABLE #Config;
+                """, [{"name": "@migration", "type": "NVarChar", "size": -1, "value": migration}])
+                self.assertEqual(len(rows), 4)
+                self.assertEqual(len(rows[0]), 1)
+                self.assertEqual(rows[1], rows[0])
+                self.assertEqual(rows[2][0][setting], 17)
+                self.assertEqual(rows[3], rows[2])
+
 
 @unittest.skipUnless(os.environ.get("OPENRIVALS_TEST_SQL") == "1", "Opt-in dedicated local SQL integration test")
 class LiveDatabaseTests(unittest.TestCase):

@@ -265,6 +265,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.preflight.call_count, 2)
         self.runtime.close()
 
+    def test_panel_close_gracefully_cleans_verified_non_listening_leftovers(self):
+        orphan = Process(900)
+        self.runtime.discover = lambda: [("FieldServer", orphan)] if orphan.poll() is None else []
+        self.runtime.close()
+        self.assertEqual(self.runtime.snapshot()["state"], "stopped")
+        self.assertEqual(self.closed, ["FieldServer"])
+        self.assertEqual(self.children, {})
+        self.preflight.assert_not_called()
+        orphan.terminate.assert_not_called()
+        orphan.close_handle.assert_called()
+
     def test_failed_leftover_shutdown_does_not_force_kill_or_restart(self):
         orphan = Process(900)
         self.runtime.discover = lambda: [("FieldServer", orphan)] if orphan.poll() is None else []
@@ -324,6 +335,32 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.closed, [name for name, port in reversed(SERVERS)])
         self.job.close.assert_called_once()
         self.assertTrue(all(process.poll() == 0 for process in self.children.values()))
+
+    def test_friend_service_starts_only_after_all_native_maps_are_ready_and_stops_with_servers(self):
+        def ready():
+            self.assertEqual(len(self.children), 5)
+            self.assertTrue(self.monitor.ready())
+        self.runtime.on_ready = Mock(side_effect=ready)
+        self.runtime.on_stopped = Mock()
+        self.runtime.start()
+        self.assertEqual(self.wait()["state"], "running")
+        self.runtime.on_ready.assert_called_once()
+        self.assertEqual(self.runtime.snapshot()["startup"]["steps"][-1]["name"], "Friend connections")
+        self.runtime.close()
+        self.runtime.on_stopped.assert_called_once()
+
+    def test_empty_configuration_and_friend_listener_failure_are_reported_and_do_not_stick_starting(self):
+        for phase in ("preflight", "hosting"):
+            with self.subTest(phase=phase):
+                self.children.clear()
+                self.preflight.side_effect = IndexError("missing configuration") if phase == "preflight" else None
+                self.runtime.on_ready = Mock(side_effect=OSError("port 15105 busy"))
+                with self.assertLogs("openrivals", "ERROR"):
+                    self.runtime.start()
+                    state = self.wait()
+                self.assertEqual(state["state"], "failed")
+                self.assertIn("Preflight failed" if phase == "preflight" else "Friend connections failed", state["error"])
+                self.assertTrue(all(child.poll() is not None for child in self.children.values()))
 
     def test_npc_controls_apply_to_native_environment_without_mutating_current_run(self):
         settings = {"respawn_speed": 4, "population": 50}

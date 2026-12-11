@@ -233,13 +233,13 @@ try {
     Install-LegacyDirectX
     # Critical no-op path: never restart SQL or reapply policy on a ready machine.
     if (-not (Test-SystemReady)) {
-        if ((Invoke-GuardedSetup 'Apply') -ne 0) { throw 'Guarded SQL/firewall setup failed.' }
+        if ((Invoke-GuardedSetup 'Apply') -ne 0) { throw 'Guarded SQL setup failed.' }
     }
     if (-not (Test-SystemReady)) { throw 'System verification failed.' }
     @{completed=$true} | ConvertTo-Json -Compress
     exit 0
 } catch {
     # Deliberately do not print exception text, paths, SQL output or credentials.
-    [Console]::Error.WriteLine('OpenRivals system setup failed. Check offline SQL/DirectX media, UAC, Windows Firewall and the dedicated OPENRIVALS instance.')
+    [Console]::Error.WriteLine('OpenRivals system setup failed. Check offline SQL/DirectX media, UAC and the dedicated OPENRIVALS instance.')
     exit 1
 }

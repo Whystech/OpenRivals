@@ -1,7 +1,9 @@
 from contextlib import contextmanager
 import json
 import logging
+from pathlib import Path
 import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -87,6 +89,30 @@ class FakeSystem:
 
 
 class InstallationTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows prerequisite helper")
+    def test_normal_user_system_check_never_queries_firewall_policy(self):
+        helper = Path(__file__).parent.parent / "openrivals" / "setup_local_runtime.ps1"
+        script = """
+            $ErrorActionPreference='Stop'
+            function Get-NetFirewallProfile { throw 'Firewall policy query is not allowed.' }
+            function Get-NetFirewallRule { throw 'Firewall policy query is not allowed.' }
+            function Test-Path { param($LiteralPath,$PathType) return $true }
+            function Get-NetTCPConnection {
+                param($State,$LocalPort,$OwningProcess,$ErrorAction)
+                [pscustomobject]@{ LocalAddress='127.0.0.1'; LocalPort=14333; OwningProcess=31415 }
+            }
+            function Get-CimInstance {
+                param($ClassName,$Filter)
+                [pscustomobject]@{ ProcessId=31415 }
+            }
+        """ + f"& '{helper}' -ProjectRoot '{helper.parent.parent}' -Mode Check -Client"
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertTrue(json.loads(result.stdout)["ready"])
+
     def install(self, system, **kwargs):
         manager = Installation(system)
         manager.start(**kwargs)

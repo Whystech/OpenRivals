@@ -49,6 +49,9 @@ header { height: 74px; display: flex; align-items: center; justify-content: spac
 .context-choice select { min-height: 35px; padding: 6px 10px; font-size: 12px; }
 .context-choice .summary { margin: 5px 0 0; font-size: 10px; overflow-wrap: anywhere; }
 .context-world-icon { width: 32px; height: 32px; color: var(--accent); justify-self: center; }
+.home-world-context { display: grid; gap: 6px; min-width: 0; }
+.home-world-context .summary { margin: 0; }
+.home-world-context strong { overflow-wrap: anywhere; }
 .section-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 18px; }
 .section-tabs a { padding: 10px 15px; font-size: 12px; }
 .section-tabs a.active { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
@@ -143,8 +146,6 @@ p { line-height: 1.7; }
 .portable-controls form label { grid-column: 1 / -1; margin: 0; }
 .portable-controls input[type="file"] { min-width: 0; max-width: 100%; }
 .portable-controls #import-recovery { margin-top: 16px; }
-.setup-approval { display: flex; align-items: flex-start; gap: 10px; line-height: 1.7; }
-.setup-approval input { flex-shrink: 0; margin-top: 3px; }
 .economy-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
 .economy-grid > article:nth-child(2) { grid-column: 2; grid-row: 1 / span 2; }
 .economy-grid > article:last-child { grid-column: 1; }
@@ -160,8 +161,9 @@ input[type="checkbox"] { width: 18px; min-height: 18px; height: 18px; accent-col
 .inventory-character strong { margin: 8px 0; }
 .inventory-character[aria-pressed="true"] { border-color: var(--accent); background: #19302f; box-shadow: inset 0 2px var(--accent); }
 .inventory-character-empty { border-style: dashed; opacity: .65; }
-.pilot-inventory .pilot-art { width: 100%; height: 190px; margin: 20px 0; }
-.pilot-inventory .pilot-portrait { width: 48px; height: 64px; }
+.pilot-inventory .pilot-art { display: flex; gap: 10px; width: fit-content; height: auto; margin: 12px 0 16px; border: 0; background: none; }
+.pilot-inventory .pilot-gear-art, .pilot-inventory .pilot-portrait { position: static; width: 48px; height: 48px; object-fit: contain; border: 1px solid #397894; border-radius: 4px; background: #091422; }
+.pilot-inventory .gear-emblem { width: 48px; height: 48px; font-size: 24px; }
 .pilot-inventory h2 { overflow-wrap: anywhere; }
 .inventory-tools { display: flex; justify-content: space-between; gap: 14px; align-items: center; flex-wrap: wrap; }
 .inventory-tools h2 { margin: 0; }
@@ -274,6 +276,11 @@ form > button.primary { margin-top: 24px; width: 100%; }
 #new-world { margin-top: 18px; }
 .input-pair { display: grid; grid-template-columns: 1fr 100px; gap: 14px; }
 .multiplayer-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.multiplayer-columns > div { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; min-width: 0; }
+.multiplayer-columns p { margin: 0; line-height: 1.75; }
+.multiplayer-columns label { margin-top: 0; }
+.multiplayer-columns .join-address-field, #host-share { width: 100%; }
+.multiplayer-network-notes { display: grid; gap: 10px; }
 #multiplayer-card textarea { width: 100%; max-width: 100%; min-width: 0; resize: vertical; font: 11px Consolas, monospace; color: var(--text); background: #0b1420; border: 1px solid #304355; border-radius: 5px; padding: 10px 12px; }
 #multiplayer-card .inline-check { font-size: 11px; line-height: 1.6; margin-bottom: 12px; }
 .rate-inputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }

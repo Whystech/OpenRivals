@@ -41,9 +41,11 @@ You do not need to find game files, install SQL manually or run SQL commands.
 2. Start the local servers from **Server & panel**.
 3. Launch the game from **Play**.
 
-Solo play runs a real local server and does not require an online game service.
-You do not need to host a multiplayer session, open an inbound firewall port,
-or forward any router ports to play solo.
+Solo play runs a real home-world server and does not require an online game service.
+Starting game servers also starts the friend-connection service on TCP 15105;
+other PCs can join when Windows Firewall and network settings permit it.
+No router forwarding is needed to play on this PC. OpenRivals no longer requires
+local-only application firewall blocks or administrator firewall queries to start.
 Keep the dashboard open while playing. Exit the game normally before stopping
 its servers or closing the dashboard.
 
@@ -78,22 +80,37 @@ kill. If Windows denies inspection or a server will not close, the error is show
 and restart is blocked. These controls do not stop or restart SQL Server itself,
 and cannot recover progress lost during a crash.
 
+On relaunch, the dashboard automatically tries to close verified leftover native
+servers before exposing its controls. An active surviving client blocks cleanup;
+close the game before retrying. Normal panel shutdown also closes detected
+leftovers. The dedicated SQL service and saved databases are deliberately kept:
+they are not duplicate game-server processes, and deleting them would erase saves.
+
+**Install / set up** requests Windows administrator permission when needed.
+Clicking the button starts setup; there is no additional approval checkbox.
+
+Inventory reads are cancelled when superseded, and changing the active pilot
+clears the previous account's character selection. **Refresh inventory** stays
+available after a failed read so a temporary connection error does not trap the view.
+
 ## Play with friends
 
 Both PCs need the **same build** and completed first-run setup.
 
-- **Host:** start your local world, then choose **Hosting access** in **Play**:
-  - **Local only** (default): stays on this PC; no peer firewall changes or
-    router forwarding. Other PCs cannot join.
-  - **Local network**: choose your LAN address and allow Windows firewall setup
-    if needed. Friends on the same network use that address; no router forwarding.
-  - **Internet friends**: choose your LAN address, allow Windows firewall setup
-    if needed, and forward **TCP 15105** on your router to this PC.
-    Share your public IPv4 address or a domain whose DNS points to it.
-  Then click **Host this world**.
+- **Host:** start your game servers. The same home world accepts LAN and internet
+  friends; there is no separate hosting button or access-mode dropdown.
+  Windows Firewall may need permission for **TCP 15105**. LAN friends use the
+  displayed network address; internet friends use your public IPv4 address or
+  domain name and require router forwarding for **TCP 15105**.
 - **Join:** exit your game, enter the **Host address**, such as `192.168.1.10`
   or `openrivals.com`, and click **Join**. No port needs to be typed: OpenRivals
   uses **15105** automatically. Your local servers stop automatically.
+
+There is one home world, not separate Local/Remote presets. Existing presets
+are preserved in settings as `legacy_worlds` during migration; pilot profiles,
+saves and the home world's NPC/rate settings are retained. SQL remains on
+loopback. Native game servers may listen on LAN interfaces: Windows Firewall
+still applies, and you must not forward SQL or native game ports.
 
 Your local pilot is uploaded when joining. Progress is checkpointed back to
 your PC about every four minutes while synchronization is healthy, with a final
@@ -260,7 +277,7 @@ changes into the matching runtime before packaging.
    checkout's runtime or compiled changes. Keep the SQL service installed/running.
    This checkout is a **build workspace**, not a second configured game install.
    Do not run setup or native servers from both locations. The original game's
-   SQL, firewall rules and private configuration remain tied to its install path.
+   SQL and private configuration remain tied to its install path.
 4. Restore the **matching native source** from provenance. The source checkout
    alone contains neither the game assets nor the complete native Git tree.
    Use `native` from this repository only when it matches the downloaded

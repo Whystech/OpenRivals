@@ -363,7 +363,7 @@ class ProcessJob:
 
 class GameServers:
     def __init__(self, preflight=None, spawn=None, inspect=None, close=None, job_factory=None, startup_timeout=120,
-                 monitor=None, discover=None):
+                 monitor=None, discover=None, on_ready=None, on_stopped=None):
         self.preflight = preflight or self._preflight
         self.spawn = spawn or self._spawn
         self.inspect = inspect or listeners
@@ -390,6 +390,8 @@ class GameServers:
         self.detection_error = None
         self.last_detection = None
         self.restart_requested = False
+        self.on_ready = on_ready
+        self.on_stopped = on_stopped
 
     def _detect(self, force=False):
         if self.state in ("starting", "stopping"):
@@ -516,11 +518,14 @@ class GameServers:
             self.startup_steps = [
                 {"name": name, "state": "pending", "detail": detail}
                 for name, detail in (
-                    ("Preflight", "Verify firewall isolation, SQL and available ports."),
+                    ("Preflight", "Verify prerequisites, SQL and available ports."),
                     *((name, f"Wait for owned TCP listener on port {port}.") for name, port in SERVERS),
                     ("NPC maps", "Wait for FieldServer to accept every NPC map connection."),
                 )
             ]
+            if self.on_ready is not None:
+                self.startup_steps.append({"name": "Friend connections", "state": "pending",
+                                           "detail": "Open the encrypted friend service on TCP 15105."})
             self.cancel.clear()
             self.worker = threading.Thread(target=self._start, daemon=True)
             self.worker.start()
@@ -584,7 +589,7 @@ class GameServers:
 
     def _start(self):
         try:
-            self._step("Preflight", "starting", "Checking firewall isolation and SQL readiness...")
+            self._step("Preflight", "starting", "Checking prerequisites and SQL readiness...")
             self.monitor.reset()
             occupied = [row["port"] for row in self.inspect() if row["port"] in dict(SERVERS).values()]
             if occupied:
@@ -594,7 +599,7 @@ class GameServers:
             if self.cancel.is_set():
                 self._stop()
                 return
-            self._step("Preflight", "ready", "Firewall isolation, SQL and available ports checked.")
+            self._step("Preflight", "ready", "Prerequisites, SQL and available ports checked.")
             for name, port in SERVERS:
                 if self.cancel.is_set():
                     self._stop()
@@ -651,6 +656,10 @@ class GameServers:
                 if time.monotonic() >= deadline:
                     raise RuntimeSetupError(detail + " Startup timed out; check the private server logs.")
                 self.cancel.wait(0.25)
+            if not self.cancel.is_set() and self.on_ready is not None:
+                self._step("Friend connections", "starting", "Opening friend connections on TCP 15105...")
+                self.on_ready()
+                self._step("Friend connections", "ready", "Friend connections listening on TCP 15105; Windows Firewall and router settings still apply.")
             with self.lock:
                 self.startup_elapsed = round(time.monotonic() - self.started_at, 1)
                 cancelled = self.cancel.is_set()
@@ -659,14 +668,21 @@ class GameServers:
                     self.message = "All five servers are listening and NPC maps are connected. This does not verify gameplay or saves."
             if cancelled:
                 self._stop()
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, RuntimeError, IndexError, subprocess.SubprocessError) as error:
             LOG.exception("Local game-server startup failed")
             with self.lock:
-                self.error = str(error)
+                phase = next((step["name"] for step in self.startup_steps if step["state"] == "starting"), "Startup")
+                self.error = f"{phase} failed: {error}"
             self._stop(failed=True, startup_failure=True)
 
     def _stop(self, failed=False, startup_failure=False, include_detected=False):
         errors = []
+        if self.on_stopped is not None:
+            try:
+                self.on_stopped()
+            except (OSError, RuntimeError) as error:
+                LOG.exception("Friend connection service shutdown failed")
+                errors.append(f"Friend connections: {error}")
         with self.lock:
             if self.state == "starting" and self.started_at is not None:
                 self.startup_elapsed = round(time.monotonic() - self.started_at, 1)
@@ -719,7 +735,13 @@ class GameServers:
             self.last_detection = None
 
     def close(self):
-        self.stop()
+        with self.lock:
+            self.restart_requested = False
+            self._detect(force=True)
+            if self.detected and self.state != "stopping":
+                self.stop_all()
+            else:
+                self.stop()
         worker = self.worker
         if worker:
             worker.join(timeout=150)

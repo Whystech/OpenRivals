@@ -93,7 +93,7 @@ def diagnose(world, database_services):
             "status": "pending",
             "detail": (
                 f"Packaged address: {configured_address or 'not found'}. "
-                "The release requires a non-loopback local IPv4 address. Panel settings do not rewrite game configs yet."
+                "Startup preflight prepares and validates the home-world configuration before starting servers."
             ),
         })
     else:

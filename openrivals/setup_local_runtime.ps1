@@ -20,8 +20,6 @@ if ($Client) {
 }
 $registry = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.OPENRIVALS\MSSQLServer'
 $tcp = Join-Path $registry 'SuperSocketNetLib\Tcp'
-# NetSecurity requires unicast endpoints, excluding IPv6 loopback and multicast.
-$remote = @('1.0.0.0-126.255.255.255','128.0.0.0-255.255.255.254','::2-feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
 
 try {
     if ($FirewallOnly -and -not $Client) { throw 'Firewall-only setup requires the explicit Client switch.' }
@@ -34,9 +32,6 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot $library) -PathType Leaf)) {
             throw 'Install the packaged Microsoft legacy DirectX runtime using dashboard setup.'
         }
-    }
-    if (@(Get-NetFirewallProfile | Where-Object { -not $_.Enabled }).Count) {
-        throw 'All Windows Firewall profiles must be enabled before starting the bundled servers.'
     }
     if ($Mode -eq 'Apply') {
         $gameListeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -ge 15100 -and $_.LocalPort -le 15104 })
@@ -80,17 +75,13 @@ try {
             $name = $program.Name
             foreach ($direction in @('Inbound','Outbound')) {
                 $ruleName = "OpenRivals-$name-$direction"
-                $existing = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-                if ($existing) {
-                    $application = $existing | Get-NetFirewallApplicationFilter
-                    if ($application.Program -ne $program.Path) {
-                        throw "Existing firewall rule belongs to a different installation: $ruleName"
+                $existing = @(Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue)
+                foreach ($rule in $existing) {
+                    $application = $rule | Get-NetFirewallApplicationFilter
+                    if ($application.Program -eq $program.Path -and $rule.Action -eq 'Block' -and
+                        $rule.Group -eq 'OpenRivals local runtime') {
+                        $rule | Remove-NetFirewallRule
                     }
-                    $existing | Set-NetFirewallRule -Enabled True -Action Block -Profile Any -RemoteAddress $remote | Out-Null
-                } else {
-                    New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Group 'OpenRivals local runtime' `
-                        -Direction $direction -Action Block -Profile Any -Enabled True `
-                        -Program $program.Path -RemoteAddress $remote | Out-Null
                 }
             }
         }
@@ -131,21 +122,7 @@ try {
         if ($Mode -eq 'Apply') { Stop-Service -Name 'MSSQL$OPENRIVALS' }
         throw 'SQL unexpectedly opened a non-loopback listener; do not start the game servers.'
     }
-    foreach ($program in $programs) {
-        $name = $program.Name
-        foreach ($direction in @('Inbound','Outbound')) {
-            $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name "OpenRivals-$name-$direction"
-            $application = $rule | Get-NetFirewallApplicationFilter
-            $addresses = @($rule | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
-            if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or
-                $rule.Direction -ne $direction -or $rule.Profile -ne 'Any' -or
-                $application.Program -ne $program.Path -or
-                @(Compare-Object ($remote | Sort-Object) ($addresses | Sort-Object)).Count) {
-                throw "Required local-only firewall protection is missing or changed: $name/$direction"
-            }
-        }
-    }
-    @{ready=$true; sql_address='127.0.0.1:14333'; remote_game_access='blocked'} | ConvertTo-Json -Compress
+    @{ready=$true; sql_address='127.0.0.1:14333'; remote_game_access='system_firewall'} | ConvertTo-Json -Compress
 } catch {
     if ($Mode -eq 'Apply') {
         [IO.File]::WriteAllText((Join-Path $root 'data\runtime-setup-error.txt'), "$_`r`n$($_.InvocationInfo.PositionMessage)")

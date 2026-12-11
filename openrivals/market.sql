@@ -10,8 +10,11 @@ BEGIN
         CashSPIRate int NOT NULL DEFAULT 1000 CHECK(CashSPIRate BETWEEN 1 AND 100000),
         LastRefresh datetime NULL
     );
-    INSERT dbo.OpenRivalsMarketConfig(ID) VALUES(1);
 END;
+INSERT dbo.OpenRivalsMarketConfig(ID)
+    SELECT 1 WHERE NOT EXISTS (
+        SELECT 1 FROM dbo.OpenRivalsMarketConfig WITH (UPDLOCK,HOLDLOCK) WHERE ID=1
+    );
 IF OBJECT_ID(N'dbo.OpenRivalsMarketStock', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.OpenRivalsMarketStock (

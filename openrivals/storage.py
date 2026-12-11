@@ -81,12 +81,14 @@ def rates(value):
     return result
 
 
-def world_fields(payload):
+def world_fields(payload, *, legacy=False):
     if not isinstance(payload, dict):
         raise ValidationError("World details must be an object.")
     kind = payload.get("kind")
     if kind not in ("local", "remote"):
         raise ValidationError("Choose a local or remote world.")
+    if kind != "local" and not legacy:
+        raise ValidationError("Friends host their own home world. Use its address and Join instead of a remote world preset.")
     port = payload.get("port")
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValidationError("Login port must be an integer between 1 and 65535.")
@@ -122,7 +124,7 @@ def initial_state():
         "version": 1,
         "worlds": [{
             "id": "local",
-            "name": "My offline world",
+            "name": "Home world",
             "kind": "local",
             "host": "127.0.0.1",
             "port": 15100,
@@ -167,31 +169,50 @@ class Store:
         if self.path.exists():
             try:
                 state = json.loads(self.path.read_text(encoding="utf-8"))
-                self._validate(state)
+                self._validate(state, legacy=True)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise ValidationError(
                     f"Cannot load {self.path}. Your file was not overwritten: {error}"
                 ) from error
+            home = next((world for world in state["worlds"]
+                         if world["id"] == state["selected_world"] and world["kind"] == "local"), None)
+            if home is None:
+                home = next((world for world in state["worlds"] if world["id"] == "local"), None)
+            if home is None:
+                home = next((world for world in state["worlds"] if world["kind"] == "local"), None)
+            home = copy.deepcopy(home or initial_state()["worlds"][0])
+            home.update(kind="local", host="127.0.0.1", port=15100,
+                        client_path=str(ROOT / "runtime" / "ACEonline46"),
+                        server_path=str(ROOT / "runtime" / "Server46"))
+            if home["name"] == "My offline world":
+                home["name"] = "Home world"
+            if state["worlds"] != [home] or state["selected_world"] != home["id"]:
+                state.setdefault("legacy_worlds", []).extend(copy.deepcopy(state["worlds"]))
+                state["worlds"], state["selected_world"] = [home], home["id"]
+                self._validate(state)
+                self._save(state)
             self._state = state
         else:
             self._state = initial_state()
             self._save(self._state)
 
     @staticmethod
-    def _validate(state):
+    def _validate(state, *, legacy=False):
         if not isinstance(state, dict) or state.get("version") != 1:
             raise ValidationError("Unsupported settings format.")
         if not isinstance(state.get("worlds"), list) or not state["worlds"]:
             raise ValidationError("At least one world is required.")
         if not isinstance(state.get("pilots"), list):
             raise ValidationError("Pilot profiles must be a list.")
+        if "legacy_worlds" in state and not isinstance(state["legacy_worlds"], list):
+            raise ValidationError("Archived world presets must be a list.")
         display_settings(state.get("display", DISPLAY_DEFAULTS))
         for collection in ("worlds", "pilots"):
             identifiers = [text(item["id"], "ID") for item in state[collection]]
             if len(identifiers) != len(set(identifiers)):
                 raise ValidationError("Duplicate IDs in settings.")
         for world in state["worlds"]:
-            world_fields(world)
+            world_fields(world, legacy=legacy)
         for pilot in state["pilots"]:
             Store._pilot_fields(pilot)
         if state.get("selected_world") not in {world["id"] for world in state["worlds"]}:
@@ -264,6 +285,8 @@ class Store:
                 collection = "worlds" if action == "world.save" else "pilots"
                 fields = world_fields(payload) if collection == "worlds" else self._pilot_fields(payload)
                 identifier = payload.get("id")
+                if collection == "worlds" and identifier is None:
+                    identifier = state["selected_world"]
                 if identifier is not None:
                     item = next((item for item in state[collection] if item["id"] == identifier), None)
                     if item is None:

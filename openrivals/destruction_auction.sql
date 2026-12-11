@@ -16,8 +16,11 @@ BEGIN
         StartOnBoot bit NOT NULL DEFAULT 1,
         CHECK(DurationMinutes<=IntervalHours*60)
     );
-    INSERT dbo.OpenRivalsDestroyAuctionConfig(ID) VALUES(1);
 END;
+INSERT dbo.OpenRivalsDestroyAuctionConfig(ID)
+    SELECT 1 WHERE NOT EXISTS (
+        SELECT 1 FROM dbo.OpenRivalsDestroyAuctionConfig WITH (UPDLOCK,HOLDLOCK) WHERE ID=1
+    );
 IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name='CK_OpenRivalsDestroyAuction_ClaimHours')
     ALTER TABLE dbo.OpenRivalsDestroyAuctionConfig WITH CHECK
         ADD CONSTRAINT CK_OpenRivalsDestroyAuction_ClaimHours CHECK(ClaimHours BETWEEN 1 AND 24);

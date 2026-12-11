@@ -11,7 +11,7 @@ from unittest.mock import patch
 from openrivals.database import DatabaseError
 from openrivals.icons import IconError
 from openrivals.instance import PanelInstance
-from openrivals.panel import PanelServer
+from openrivals.panel import Handler, PanelServer
 from openrivals.prepare_runtime import RuntimeSetupError
 from openrivals.runtime import diagnose
 from openrivals.servers import GameServers
@@ -120,15 +120,34 @@ class StorageTests(unittest.TestCase):
     def test_world_selection_and_profile_deletion_keep_valid_references(self):
         world = self.store.snapshot()["worlds"][0]
         del world["id"]
-        world.update(name="Friend", host="friend.example", kind="remote")
+        world.update(name="My home world")
         self.store.mutate("world.save", world)
         state = Store(self.path).snapshot()
-        self.assertNotEqual(state["selected_world"], "local")
+        self.assertEqual(state["selected_world"], "local")
+        self.assertEqual(len(state["worlds"]), 1)
         self.store.mutate("pilot.save", {"name": "Pilot", "gear": "B-Gear", "faction": "BCU"})
         self.store.mutate("pilot.delete", {"id": self.store.snapshot()["selected_pilot"]})
         self.assertIsNone(self.store.snapshot()["selected_pilot"])
         with self.assertRaises(ValidationError):
             self.store.mutate("select", {"selected_pilot": "missing"})
+
+    def test_legacy_remote_selection_migrates_to_one_home_without_losing_profiles_or_presets(self):
+        self.store.mutate("pilot.save", {"name": "Pilot", "gear": "A-Gear", "faction": "Undecided"})
+        previous = self.store.snapshot()
+        previous["worlds"][0].update(kind="remote", name="My offline world")
+        previous["worlds"].append({**previous["worlds"][0], "id": "friend", "name": "Friend",
+                                   "host": "friend.example"})
+        previous["selected_world"] = "friend"
+        self.path.write_text(json.dumps(previous), encoding="utf-8")
+        loaded = Store(self.path).snapshot()
+        self.assertEqual(loaded["selected_world"], "local")
+        self.assertEqual(len(loaded["worlds"]), 1)
+        self.assertEqual(loaded["worlds"][0]["kind"], "local")
+        self.assertEqual(loaded["worlds"][0]["name"], "Home world")
+        self.assertEqual(loaded["legacy_worlds"], previous["worlds"])
+        self.assertEqual(loaded["pilots"], previous["pilots"])
+        self.assertEqual(loaded["selected_pilot"], previous["selected_pilot"])
+        self.assertEqual(Store(self.path).snapshot(), loaded)
 
     def test_duplicate_profile_and_unsafe_addresses_are_rejected(self):
         profile = {"name": "Pilot", "gear": "A-Gear", "faction": "ANI"}
@@ -140,6 +159,39 @@ class StorageTests(unittest.TestCase):
                 world = self.store.snapshot()["worlds"][0]
                 world["host"] = address
                 self.store.mutate("world.save", world)
+
+    def test_selected_legacy_local_tuning_is_retained_and_remote_only_settings_get_a_home(self):
+        for remote_only in (False, True):
+            with self.subTest(remote_only=remote_only):
+                previous = initial_state()
+                custom = {**copy.deepcopy(previous["worlds"][0]), "id": "custom", "name": "Custom home",
+                          "rates": {"experience": 7, "drops": 3, "spi": 2},
+                          "npc": {"population": 35, "respawn_speed": 5}}
+                if remote_only:
+                    custom.update(kind="remote", host="friend.example",
+                                  rates={"experience": 1, "drops": 1, "spi": 1},
+                                  npc={"population": 1, "respawn_speed": 1})
+                    previous["worlds"] = [custom]
+                else:
+                    previous["worlds"].append(custom)
+                previous["selected_world"] = "custom"
+                self.path.write_text(json.dumps(previous), encoding="utf-8")
+                loaded = Store(self.path).snapshot()
+                expected = initial_state()["worlds"][0] if remote_only else custom
+                self.assertEqual(loaded["worlds"], [expected])
+                self.assertEqual(loaded["selected_world"], expected["id"])
+                self.assertEqual(loaded["legacy_worlds"], previous["worlds"])
+                self.assertEqual(Store(self.path).snapshot(), loaded)
+
+    def test_invalid_legacy_archive_does_not_overwrite_settings_during_migration(self):
+        previous = initial_state()
+        previous["worlds"][0]["name"] = "My offline world"
+        previous["legacy_worlds"] = {}
+        self.path.write_text(json.dumps(previous), encoding="utf-8")
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValidationError, "Archived world presets must be a list"):
+            Store(self.path)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_corrupt_settings_are_not_overwritten(self):
         self.path.write_text('{"broken": true}', encoding="utf-8")
@@ -250,7 +302,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(content)["pilots"][0]["name"], "Pilot")
 
-    def test_ip_join_and_explicit_internet_host_actions_reach_multiplayer_runtime(self):
+    def test_ip_join_reaches_runtime_and_separate_host_mode_actions_are_rejected(self):
         identifier = self.connect_fake_database()
         with patch.object(self.server.coop, "join_address") as join, \
                 patch.object(self.server.client, "launch") as launch:
@@ -265,15 +317,15 @@ class HttpTests(unittest.TestCase):
                 "action": "multiplayer.host",
                 "data": {"address": "192.168.1.10", "approve_uac": True, "internet": True},
             }))
-            self.assertEqual(status, 200)
-            host.assert_called_once_with("192.168.1.10", True, True, local_only=False)
+            self.assertEqual(status, 400)
+            host.assert_not_called()
         with patch.object(self.server.coop, "host") as host:
             status, _ = self.request("POST", "/api/action", json.dumps({
                 "action": "multiplayer.host",
                 "data": {"address": "", "approve_uac": False, "internet": False, "local_only": True},
             }))
-            self.assertEqual(status, 200)
-            host.assert_called_once_with("", False, False, local_only=True)
+            self.assertEqual(status, 400)
+            host.assert_not_called()
 
     def test_live_and_map_routes_require_session_token(self):
         for path in ("/api/live", "/api/map?character_id=42", "/api/map-catalogue"):
@@ -354,6 +406,66 @@ class HttpTests(unittest.TestCase):
             self.assertIs(self.server.coop.peer_server, peer)
             peer.shutdown.assert_not_called()
             stop.assert_not_called()
+
+    def test_startup_recovery_cleans_leftovers_but_never_stops_a_surviving_client(self):
+        with patch.object(self.server.servers, "snapshot", return_value={"state": "detected"}), \
+                patch.object(self.server.servers, "close") as close, \
+                patch.object(self.server.client, "require_recovery_stopped") as client_guard:
+            self.server.recover_runtime()
+            client_guard.assert_called_once()
+            close.assert_called_once()
+            close.reset_mock()
+            client_guard.side_effect = RuntimeSetupError("Exit the surviving game client")
+            with self.assertLogs("openrivals", "ERROR"):
+                self.server.recover_runtime()
+            close.assert_not_called()
+            self.assertIn("Exit the surviving game client", self.server.servers.error)
+
+    def test_failed_startup_cleanup_stays_visible_and_does_not_start_duplicates(self):
+        with patch.object(self.server.servers, "snapshot", return_value={"state": "detected"}), \
+                patch.object(self.server.servers, "close", side_effect=RuntimeSetupError("Shutdown timed out")), \
+                patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.servers, "start") as start:
+            with self.assertLogs("openrivals", "ERROR"):
+                self.server.recover_runtime()
+            self.assertIn("Shutdown timed out", self.server.servers.error)
+            start.assert_not_called()
+
+    def test_shutdown_still_exits_when_the_browser_disconnects_before_acknowledgement(self):
+        handler = unittest.mock.Mock()
+        handler.headers = {"Content-Type": "application/json", "Content-Length": "2"}
+        handler.rfile.read.return_value = b"{}"
+        handler.path = "/api/shutdown"
+        handler.server = self.server
+        handler.reply.side_effect = ConnectionAbortedError("Browser closed")
+        with patch.object(self.server, "close_runtime") as close, \
+                patch("openrivals.panel.threading.Thread") as thread, \
+                self.assertLogs("openrivals", "WARNING"):
+            Handler.do_POST(handler)
+        close.assert_called_once()
+        handler.reply.assert_called_once_with(200, {"stopped": True})
+        thread.assert_called_once_with(target=self.server.shutdown, daemon=True)
+        thread.return_value.start.assert_called_once()
+
+    def test_panel_shutdown_preserves_a_client_using_detected_leftover_servers(self):
+        with patch.object(self.server.servers, "snapshot", return_value={"state": "detected"}), \
+                patch.object(self.server.client, "require_recovery_stopped",
+                             side_effect=RuntimeSetupError("Exit the surviving game client")), \
+                patch.object(self.server.servers, "close") as close:
+            with self.assertRaisesRegex(RuntimeSetupError, "surviving"):
+                self.server.close_runtime()
+            close.assert_not_called()
+
+    def test_cancelled_inventory_read_does_not_attempt_a_second_response(self):
+        handler = unittest.mock.Mock()
+        handler.path = "/api/inventory"
+        handler.server = self.server
+        handler.reply.side_effect = ConnectionAbortedError("Obsolete inventory fetch cancelled")
+        with patch.object(self.server, "inventory", return_value={"character": None}) as inventory, \
+                self.assertLogs("openrivals", "INFO"):
+            Handler.do_GET(handler)
+        inventory.assert_called_once_with(None)
+        handler.reply.assert_called_once_with(200, {"character": None})
 
     def test_installation_and_portable_save_routes_require_session_token(self):
         for method, path in (("GET", "/api/installation"), ("POST", "/api/saves/export"),
@@ -503,7 +615,7 @@ class HttpTests(unittest.TestCase):
                 status, _ = self.request("GET", "/", headers=headers)
                 self.assertEqual(status, 403)
 
-    def test_client_launch_uses_selected_profile_and_rejects_remote_worlds(self):
+    def test_client_launch_uses_selected_profile_and_remote_presets_cannot_replace_home(self):
         self.store.mutate("pilot.save", {"name": "Pilot", "gear": "A-Gear", "faction": "Undecided"})
         profile_id = self.store.snapshot()["selected_pilot"]
         body = json.dumps({"action": "client.launch", "data": {}})
@@ -512,8 +624,9 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(status, 200)
             launch.assert_called_once_with(profile_id, display={"resolution": "1024x768", "mode": "windowed"})
             world = self.store.snapshot()["worlds"][0]
-            self.store.mutate("world.save", {**world, "kind": "remote"})
-            status, _ = self.request("POST", "/api/action", body)
+            status, _ = self.request("POST", "/api/action", json.dumps({
+                "action": "world.save", "data": {**world, "kind": "remote"},
+            }))
             self.assertEqual(status, 400)
             self.assertEqual(launch.call_count, 1)
 
@@ -636,18 +749,15 @@ class HttpTests(unittest.TestCase):
         saved = self.store.snapshot()["pilots"][0]
         self.assertEqual((saved["gender"], saved["pilot_face"]), ("Female", 0))
 
-    def test_remote_worlds_do_not_query_local_game_data(self):
+    def test_rejected_remote_presets_do_not_query_or_mutate_game_data(self):
         identifier = self.connect_fake_database()
         world = self.store.snapshot()["worlds"][0]
         world.pop("id")
         world.update(name="Friend", host="friend.example", kind="remote")
-        self.store.mutate("world.save", world)
-        self.assertEqual(self.request("GET", "/api/state")[0], 200)
-        self.assertEqual(self.request("GET", "/api/inventory")[0], 503)
         status, _ = self.request("POST", "/api/action", json.dumps({
-            "action": "pilot.create_game", "data": {"id": identifier},
+            "action": "world.save", "data": world,
         }))
-        self.assertEqual(status, 503)
+        self.assertEqual(status, 400)
         self.database.status.assert_not_called()
         self.database.create_pilot.assert_not_called()
         self.database.inventory.assert_not_called()
@@ -813,7 +923,7 @@ class HttpTests(unittest.TestCase):
             self.assertIn("still online", json.loads(content)["error"])
             self.assertEqual(self.store.snapshot(), before)
 
-    def test_market_status_is_authenticated_and_never_queries_a_remote_world(self):
+    def test_market_status_stays_on_home_world_after_rejected_remote_preset(self):
         self.connect_fake_database()
         self.assertEqual(self.request("GET", "/api/market", authenticated=False)[0], 403)
         with patch("openrivals.panel.Market") as market:
@@ -823,9 +933,11 @@ class HttpTests(unittest.TestCase):
             self.assertTrue(json.loads(content)["enabled"])
             market.return_value.status.assert_called_once()
             world = self.store.snapshot()["worlds"][0]
-            self.store.mutate("world.save", {**world, "kind": "remote"})
-            self.assertEqual(self.request("GET", "/api/market")[0], 503)
-            market.return_value.status.assert_called_once()
+            self.assertEqual(self.request("POST", "/api/action", json.dumps({
+                "action": "world.save", "data": {**world, "kind": "remote"},
+            }))[0], 400)
+            self.assertEqual(self.request("GET", "/api/market")[0], 200)
+            self.assertEqual(market.return_value.status.call_count, 2)
 
     def fake_servers(self):
         servers = unittest.mock.Mock()
@@ -833,7 +945,7 @@ class HttpTests(unittest.TestCase):
         self.server.servers = servers
         return servers
 
-    def test_server_controls_are_authenticated_and_remote_start_is_rejected(self):
+    def test_server_controls_are_authenticated_and_remote_presets_are_rejected(self):
         servers = self.fake_servers()
         body = json.dumps({"action": "server.start", "data": {}})
         self.assertEqual(self.request("POST", "/api/action", body, authenticated=False)[0], 403)
@@ -843,8 +955,9 @@ class HttpTests(unittest.TestCase):
         world = self.store.snapshot()["worlds"][0]
         world.pop("id")
         world.update(name="Friend", host="friend.example", kind="remote")
-        self.store.mutate("world.save", world)
-        self.assertEqual(self.request("POST", "/api/action", body)[0], 400)
+        self.assertEqual(self.request("POST", "/api/action", json.dumps({
+            "action": "world.save", "data": world,
+        }))[0], 400)
         servers.start.assert_called_once()
         self.assertEqual(self.request("POST", "/api/action", json.dumps({
             "action": "server.stop", "data": {},

@@ -17,6 +17,7 @@ let worldDirty = false;
 let displayDirty = false;
 let auctionLoaded = false;
 let inventoryRequest = 0;
+let inventoryController;
 let inventoryKey = "";
 let inventoryContext = "";
 let inventoryCharacterId = null;
@@ -97,12 +98,13 @@ function notify(message) {
   toastTimer = setTimeout(() => { $("#toast").hidden = true; }, 4500);
 }
 
-async function request(path, body) {
+async function request(path, body, signal) {
   const response = await fetch(path, {
     cache: "no-store",
     method: body === undefined ? "GET" : "POST",
     headers: { "Content-Type": "application/json", "X-Panel-Token": token },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
@@ -130,6 +132,15 @@ async function perform(work) {
 
 async function action(name, data) {
   stateRevision++;
+  if (name === "select" && Object.hasOwn(data, "selected_pilot")) {
+    inventoryRequest++;
+    inventoryController?.abort();
+    inventoryController = null;
+    $("#refresh-inventory").disabled = false;
+    inventoryCharacterId = null;
+    inventoryContext = "";
+    inventoryKey = "";
+  }
   state = await request("/api/action", { action: name, data });
   render();
 }
@@ -754,15 +765,6 @@ function renderSelect(selector, entries, selected, emptyLabel) {
   select.value = selected || "";
 }
 
-function rateMode() {
-  const remote = $("#world-type").value === "remote";
-  $("#rates-fields").hidden = remote;
-  $("#rates-fields").disabled = remote;
-  $("#npc-fields").hidden = remote;
-  $("#npc-fields").disabled = remote;
-  $("#remote-rates").hidden = !remote;
-}
-
 function syncMultiplierSliders() {
   for (const slider of document.querySelectorAll("[data-multiplier]")) {
     const input = $(`#${slider.dataset.multiplier}`);
@@ -783,9 +785,8 @@ function fillWorld(world) {
     form.elements.namedItem(key).value = world.npc?.[key] ?? 1;
   }
   syncMultiplierSliders();
-  $("#world-form-title").textContent = world.id ? "World settings" : "Add a world";
+  $("#world-form-title").textContent = "Home world settings";
   worldDirty = false;
-  rateMode();
 }
 
 function fillPilot(profile, saved) {
@@ -809,10 +810,11 @@ function renderPilotPictures() {
     const button = node("button", "picture-choice");
     button.type = "button";
     button.setAttribute("aria-pressed", String(selected));
+    button.setAttribute("aria-label", label);
     const picture = node("img");
     picture.src = image;
     picture.alt = "";
-    button.append(picture, node("span", "", label));
+    button.append(picture);
     button.onclick = () => { select(); renderPilotPictures(); };
     return button;
   };
@@ -896,7 +898,7 @@ function render(liveOnly = false) {
   const character = state.game.characters.find((entry) => entry.profile_id === state.selected_pilot);
   if (!liveOnly) {
     renderSelect("#pilot-select", state.pilots, state.selected_pilot, "Choose a profile");
-    renderSelect("#world-select", state.worlds, state.selected_world);
+    $("#home-world-name").textContent = world.name;
     $("#pilot-count").textContent = state.pilots.length;
     $("#active-pilot-name").textContent = character?.name ?? pilot?.name ?? "Choose your pilot";
     $("#play-pilot-name").textContent = character?.name ?? pilot?.name ?? "No pilot selected";
@@ -910,13 +912,13 @@ function render(liveOnly = false) {
       ? `${character.gear} / ${character.faction} / level ${character.level} / game save`
       : pilot ? `${pilot.gear} / ${pilot.faction} / launcher profile`
       : "Your hangar is empty. Create your first launcher profile.";
-    $("#world-summary").textContent = `${world.host}:${world.port} / ${world.kind === "local" ? "offline world" : "remote world"}`;
-    $("#world-kind").textContent = world.kind === "local" ? "LOCAL WORLD" : "REMOTE WORLD";
+    $("#world-kind").textContent = "HOME WORLD";
     const blocked = state.runtime.checks.filter((check) => check.status === "blocked");
     $("#launch-reason").textContent = blocked.length
       ? `${blocked.length} prerequisite check(s) blocked. Open Server & panel for details.`
       : state.game.ready
-        ? "Launch the original client with your selected pilot and display settings."
+        ? pilot && !character ? "Create a game pilot under Pilots & saves before launching. A launcher profile alone cannot enter the game."
+          : "Launch the original client with your selected pilot and display settings."
         : "Prepare the local runtime in Server & panel before launching.";
   }
   const servers = state.servers;
@@ -977,13 +979,15 @@ function render(liveOnly = false) {
   $("#start-servers").disabled = active || interlocked || !servers.prepared || !state.game.ready || world.kind !== "local";
   const serverRecovery = state.api_features?.includes("server-recovery");
   $("#stop-servers").textContent = serverRecovery ? "Stop all game servers" : "Stop local servers";
-  $("#stop-servers").disabled = clientActive || setupActive || (!serverRecovery && state.multiplayer?.hosting) || !["starting", "running", "failed", "detected", "unknown"].includes(servers.state);
-  $("#restart-servers").disabled = !serverRecovery || clientActive || interlocked
+  $("#stop-servers").disabled = clientActive || setupActive || state.multiplayer?.guests > 0
+    || (!serverRecovery && state.multiplayer?.hosting) || !["starting", "running", "failed", "detected", "unknown"].includes(servers.state);
+  $("#restart-servers").disabled = !serverRecovery || clientActive || interlocked || state.multiplayer?.guests > 0
     || !servers.prepared || world.kind !== "local" || ["starting", "stopping"].includes(servers.state);
   $("#launch-client").disabled = away?.active
     ? clientActive || away.stage !== "playing" || away.recovery_required
     : interlocked || clientActive || servers.state !== "running" || !character || !state.game.ready || world.kind !== "local";
-  $("#pilot-select").disabled = $("#world-select").disabled = Boolean(away?.active);
+  $("#pilot-select").disabled = Boolean(away?.active);
+  $("#create-game-pilot-help").hidden = !pilot || Boolean(character) || !state.game.ready;
   $("#client-message").textContent = state.client.message;
   renderDisplay(liveOnly);
   $("#server-processes").replaceChildren();
@@ -1059,19 +1063,6 @@ function render(liveOnly = false) {
     $("#pilot-list").append(card);
   }
 
-  $("#world-list").replaceChildren();
-  for (const entry of state.worlds) {
-    const button = node("button", `card world-card ${entry.id === state.selected_world ? "selected" : ""}`);
-    button.append(node("span", "eyebrow", entry.kind === "local" ? "OFFLINE / LOCAL" : "CO-OP / REMOTE"), node("h3", "", entry.name), node("p", "muted", `${entry.host}:${entry.port}`));
-    button.onclick = () => {
-      if (worldDirty && !confirm("Discard unsaved world settings?")) return;
-      perform(async () => {
-        await action("select", { selected_world: entry.id });
-        fillWorld(state.worlds.find((item) => item.id === entry.id));
-      });
-    };
-    $("#world-list").append(button);
-  }
   if (!worldDirty) fillWorld(world);
   $("#checks").replaceChildren();
   for (const check of state.runtime.checks) {
@@ -1145,6 +1136,9 @@ async function pollServers() {
 }
 
 async function controlServers(name) {
+  if (name !== "server.stop_all" && !state.api_features?.includes("home-world")) {
+    throw new Error("Close and reopen the dashboard after exiting the game to load automatic home-world hosting.");
+  }
   stateRevision++;
   const previous = state.servers.state;
   state = {...state, ...await request("/api/servers/action", {action: name, data: {}})};
@@ -1165,7 +1159,7 @@ $("#restart-servers").onclick = () => {
 $("#launch-client").onclick = () => perform(() => action("client.launch", {}));
 
 function renderMultiplayer() {
-  const available = state.api_features?.includes("hostname-multiplayer");
+  const available = state.api_features?.includes("home-world");
   const multiplayer = state.multiplayer;
   const away = multiplayer?.away;
   const clientActive = ["starting", "running"].includes(state.client.state)
@@ -1178,26 +1172,12 @@ function renderMultiplayer() {
     : away?.active
       ? `${away.stage.toUpperCase()} / last durable local checkpoint ${Math.floor(age)}s ago. ${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
       : away?.notice || (multiplayer?.hosting
-        ? multiplayer.local_only ? "Local hosting. No network ports opened."
-          : `${multiplayer.guests} connected guest(s).`
-        : "Solo play needs no open ports.");
-  const selectedAddress = $("#host-address").value;
-  renderSelect("#host-address", (state.network?.addresses || []).map(address => ({id: address, name: address})), selectedAddress || state.network?.addresses?.[0]);
-  $("#host-join-address").value = multiplayer?.invitation?.address || "";
-  const access = $("#host-access");
-  access.disabled = Boolean(multiplayer?.hosting || away?.active);
-  if (multiplayer?.hosting) access.value = multiplayer.local_only ? "local" : multiplayer.internet ? "internet" : "lan";
-  $("#host-network").hidden = access.value === "local";
-  $("#host-share").hidden = !multiplayer?.hosting || multiplayer.local_only;
-  $("#internet-host-help").hidden = access.value !== "internet";
-  $("#host-address").disabled = Boolean(multiplayer?.hosting || away?.active);
-  $("#approve-peer").disabled = Boolean(multiplayer?.hosting || away?.active);
+        ? `${multiplayer.guests} connected guest(s). Friend connections use TCP 15105.`
+        : "Start game servers to play at home and accept friend connections.");
+  $("#host-join-address").value = state.network?.addresses?.[0] || multiplayer?.invitation?.address || "";
+  $("#host-share").hidden = !multiplayer?.hosting;
   const locked = !available || state.installation?.status === "in_progress" || state.portable_saves?.recovery_required;
-  $("#host-world").disabled = locked || away?.active || multiplayer?.hosting || state.servers.state !== "running" || !multiplayer?.native_checkpoint_supported;
-  $("#stop-hosting").disabled = locked || !multiplayer?.hosting;
-  $("#host-world").hidden = Boolean(multiplayer?.hosting || away?.active);
-  $("#stop-hosting").hidden = !multiplayer?.hosting;
-  $("#join-world").disabled = locked || away?.active || multiplayer?.hosting || clientActive || !["stopped", "running"].includes(state.servers.state) || !state.selected_pilot || !state.game.ready;
+  $("#join-world").disabled = locked || away?.active || multiplayer?.guests > 0 || clientActive || !["stopped", "running"].includes(state.servers.state) || !state.selected_pilot || !state.game.ready;
   $("#sync-away").disabled = locked || !away?.active || away.stage !== "playing";
   $("#resume-away").disabled = locked || !away?.recovery_required || clientActive;
   $("#leave-away").disabled = locked || !away?.active || clientActive;
@@ -1206,12 +1186,6 @@ function renderMultiplayer() {
   $("#resume-away").hidden = !away?.recovery_required;
 }
 
-$("#host-access").onchange = renderMultiplayer;
-$("#host-world").onclick = () => perform(() => action("multiplayer.host", {
-  address: $("#host-address").value, approve_uac: $("#approve-peer").checked,
-  internet: $("#host-access").value === "internet", local_only: $("#host-access").value === "local",
-}));
-$("#stop-hosting").onclick = () => perform(() => action("multiplayer.stop_host", {}));
 $("#join-world").onclick = () => perform(async () => {
   const address = $("#join-address").value.trim();
   if (!address) throw new Error("Enter the host IP address or domain name.");
@@ -1251,9 +1225,8 @@ function renderInstallation() {
   const locked = !available || installing || active || state.portable_saves?.recovery_required
     || state.multiplayer?.away?.active || state.multiplayer?.hosting;
   $("#check-installation").disabled = locked;
-  $("#install-runtime").disabled = locked || !$("#approve-setup").checked;
+  $("#install-runtime").disabled = locked;
   $("#sql-installer-path").disabled = installing;
-  $("#approve-setup").disabled = installing;
   if (installing && !installationTimer) installationTimer = setTimeout(pollInstallation, 1000);
 }
 
@@ -1275,10 +1248,9 @@ async function pollInstallation() {
   }
 }
 
-$("#approve-setup").onchange = renderInstallation;
 $("#check-installation").onclick = () => perform(() => action("installation.check", {}));
 $("#install-runtime").onclick = () => perform(() => action("installation.start", {
-  approve_uac: $("#approve-setup").checked,
+  approve_uac: true,
   sql_installer: $("#sql-installer-path").value.trim() || null,
 }));
 
@@ -1327,12 +1299,16 @@ $("#cancel-import").onclick = () => perform(() => action("saves.cancel", {}));
 
 async function loadInventory() {
   const generation = ++inventoryRequest;
+  inventoryController?.abort();
+  inventoryController = null;
   const context = `${state.selected_world}:${state.selected_pilot}`;
   if (inventoryContext !== context) inventoryCharacterId = null;
   inventoryContext = context;
   const character = state.game.characters.find((entry) => entry.profile_id === state.selected_pilot);
   inventoryKey = `${state.selected_world}:${state.selected_pilot}:${character?.id}:${state.game.ready}`;
   const message = $("#inventory-message");
+  $("#refresh-inventory").disabled = false;
+  $("#inventory-empty-title").textContent = "Loading inventory...";
   $("#inventory-empty").hidden = false;
   $("#inventory-content").hidden = true;
   $("#inventory-tooltip").hidden = true;
@@ -1342,16 +1318,21 @@ async function loadInventory() {
   $("#inventory-gallery").replaceChildren();
   renderWorkshop();
   if (!state.game.ready) {
+    $("#inventory-empty-title").textContent = "Inventory unavailable";
     message.textContent = state.game.error;
     return;
   }
   message.textContent = "Reading your pilot's game inventory...";
+  const controller = new AbortController();
+  inventoryController = controller;
+  $("#refresh-inventory").disabled = true;
   try {
     if (!state.api_features?.includes("account-inventory")) throw new Error("Close and reopen the dashboard to load account gear slots.");
     const query = inventoryCharacterId === null ? "" : `?character_id=${inventoryCharacterId}`;
-    const result = await request(`/api/inventory${query}`);
+    const result = await request(`/api/inventory${query}`, undefined, controller.signal);
     if (generation !== inventoryRequest) return;
     if (!result.character) {
+      $("#inventory-empty-title").textContent = "Choose a game pilot";
       message.textContent = "Choose an active pilot above, then create its game character under Pilots & profiles.";
       return;
     }
@@ -1374,9 +1355,16 @@ async function loadInventory() {
     $("#inventory-content").hidden = false;
   } catch (error) {
     if (generation === inventoryRequest) {
+      inventoryData = null;
+      $("#inventory-empty-title").textContent = "Inventory could not be loaded";
       message.textContent = `Inventory could not be read: ${error.message}`;
       $("#workshop-status").textContent = message.textContent;
       $("#progression-status").textContent = message.textContent;
+    }
+  } finally {
+    if (generation === inventoryRequest) {
+      inventoryController = null;
+      $("#refresh-inventory").disabled = false;
     }
   }
 }
@@ -1502,8 +1490,8 @@ function renderInventoryItems() {
   $("#inventory-storage-title").textContent = warehouse ? `${character.name}'s warehouse` : "Cargo";
   $("#inventory-tooltip").hidden = true;
   $("#inventory-pilot").replaceChildren(
-    pilotArtwork(state.selected_pilot, "", character),
     node("h2", "", character.name),
+    pilotArtwork(state.selected_pilot, "", character),
     node("p", "muted", `${character.gear} / ${character.faction}`),
     node("p", "", `Level ${character.level}`),
     pilotBalances(character),
@@ -2076,7 +2064,6 @@ $("#world-form").addEventListener("input", (event) => {
   if (multiplier) $(`#${multiplier}`).value = event.target.value;
   syncMultiplierSliders();
 });
-$("#world-type").onchange = rateMode;
 $("#world-form").onsubmit = (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -2085,12 +2072,12 @@ $("#world-form").onsubmit = (event) => {
   payload.port = Number(payload.port);
   payload.rates = {};
   for (const key of ["experience", "drops", "spi"]) {
-    payload.rates[key] = payload.kind === "remote" ? 1 : Number(form.elements.namedItem(key).value);
+    payload.rates[key] = Number(form.elements.namedItem(key).value);
     delete payload[key];
   }
   payload.npc = {};
   for (const key of ["respawn_speed", "population"]) {
-    payload.npc[key] = payload.kind === "remote" ? 1 : Number(form.elements.namedItem(key).value);
+    payload.npc[key] = Number(form.elements.namedItem(key).value);
     delete payload[key];
   }
   if (payload.npc.population > (state.npc_limits?.population ?? 2)) {
@@ -2104,23 +2091,9 @@ $("#world-form").onsubmit = (event) => {
   });
 };
 
-$("#new-world").onclick = () => {
-  if (worldDirty && !confirm("Discard unsaved world settings?")) return;
-  const current = state.worlds.find((entry) => entry.id === state.selected_world);
-  fillWorld({ ...current, id: "", name: "", kind: "remote", rates: { experience: 1, drops: 1, spi: 1 } });
-  worldDirty = true;
-  $("#world-name").focus();
-};
-
 $("#pilot-select").onchange = (event) => {
   const value = event.target.value || null;
   perform(() => action("select", { selected_pilot: value }));
-};
-$("#world-select").onchange = (event) => {
-  if (worldDirty && !confirm("Discard unsaved world settings?")) { render(); return; }
-  const value = event.target.value;
-  worldDirty = false;
-  perform(() => action("select", { selected_world: value }));
 };
 async function refreshChecks() {
   const revision = stateRevision;

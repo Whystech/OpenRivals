@@ -52,7 +52,7 @@ class PanelServer(ThreadingHTTPServer):
         self.database = database or Database()
         self.database_initialized = False
         self.database_lock = threading.Lock()
-        self.servers = servers or GameServers()
+        self.servers = servers or GameServers(on_ready=self.host_home_world, on_stopped=self.stop_home_world_host)
         self.client = GameClient(self.database, self.servers)
         self.map_monitor = MapMonitor(self.database)
         self.operation_lock = threading.RLock()
@@ -68,6 +68,24 @@ class PanelServer(ThreadingHTTPServer):
         )
         super().__init__(address, Handler)
         self.authority = f"127.0.0.1:{self.server_port}"
+
+    def host_home_world(self):
+        self.coop.host()
+
+    def stop_home_world_host(self):
+        self.coop.stop_host()
+
+    def recover_runtime(self):
+        if self.servers.snapshot()["state"] not in ("detected", "unknown"):
+            return
+        try:
+            self.client.require_recovery_stopped()
+            self.servers.close()
+            LOG.info("Recovered leftover native servers from this installation.")
+        except RuntimeSetupError as error:
+            with self.servers.lock:
+                self.servers.error = f"Automatic server cleanup was blocked: {error}"
+            LOG.error(self.servers.error)
 
     def snapshot(self, *, defer_checks=False):
         if self.setup_refresh and self.installation and self.installation.status()["status"] == "ready":
@@ -99,7 +117,7 @@ class PanelServer(ThreadingHTTPServer):
                 elif check["name"] == "Server addressing" and (PRIVATE / "runtime.json").is_file():
                     check.update(
                         status="ready",
-                        detail="Prepared host-loopback addresses. SQL listener scope and program firewall blocks are verified before every managed start.",
+                        detail="Prepared home-world addresses. SQL loopback binding is verified before every managed start; no program firewall blocks are required.",
                     )
         return {
             **state,
@@ -109,7 +127,7 @@ class PanelServer(ThreadingHTTPServer):
                              "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer",
                              "hostname-multiplayer", "inventory-editor", "account-inventory", "inventory-batch", "catalogue-pagination",
                              "wallet-editor", "gear-progression", "server-recovery", "event-calendar", "level-rewards",
-                             "happy-hour-editor"],
+                             "happy-hour-editor", "home-world"],
             "npc_limits": dict(NPC_LIMITS),
             "runtime": runtime,
             "game": game,
@@ -185,11 +203,16 @@ class PanelServer(ThreadingHTTPServer):
             raise RuntimeSetupError("Start the local servers to use live map tracking.")
         return self.map_monitor.snapshot(query)
 
-    def server_close(self):
+    def close_runtime(self):
         self.require_setup_idle()
         self.client.require_stopped()
+        if self.servers.snapshot()["state"] in ("detected", "unknown"):
+            self.client.require_recovery_stopped()
         self.coop.close()
         self.servers.close()
+
+    def server_close(self):
+        self.close_runtime()
         super().server_close()
 
     def game_state(self, world):
@@ -268,12 +291,7 @@ class PanelServer(ThreadingHTTPServer):
             raise ValidationError("Request body must be an object.")
         if action.startswith("multiplayer."):
             self.portable_saves.require_idle()
-            if action == "multiplayer.host" and {"address", "approve_uac"} <= set(data) <= {"address", "approve_uac", "internet", "local_only"}:
-                self.coop.host(data["address"], data["approve_uac"], data.get("internet", False),
-                               local_only=data.get("local_only", False))
-            elif action == "multiplayer.stop_host" and not data:
-                self.coop.stop_host()
-            elif action == "multiplayer.join" and set(data) in ({"address"}, {"invitation"}):
+            if action == "multiplayer.join" and set(data) in ({"address"}, {"invitation"}):
                 state = self.store.snapshot()
                 if "address" in data:
                     self.coop.join_address(state["selected_pilot"], data["address"])
@@ -298,8 +316,6 @@ class PanelServer(ThreadingHTTPServer):
             self.client.launch(record["pilot_id"], display=self.store.snapshot()["display"])
             return
         self.coop.away.require_home()
-        if action == "server.stop" and self.coop.peer_server:
-            raise ValidationError("Stop hosting before stopping the shared world.")
         if action in ("installation.check", "installation.start"):
             self.portable_saves.require_idle()
             if self.installation is None:
@@ -356,6 +372,7 @@ class PanelServer(ThreadingHTTPServer):
             return
         if action == "server.stop":
             self.client.require_stopped()
+            self.coop.stop_idle_host()
             self.servers.stop()
             return
         if action == "server.stop_all":
@@ -705,6 +722,8 @@ class Handler(BaseHTTPRequestHandler):
         except IconError as error:
             LOG.warning("Native pilot pictures unavailable: %s", error)
             self.reply(503, {"error": str(error)})
+        except ConnectionError:
+            LOG.info("Panel client disconnected during GET %s", path)
         except OSError:
             LOG.exception("Could not read panel files or runtime configuration")
             self.reply(500, {"error": "Could not read panel files or runtime configuration. See data/panel.log."})
@@ -746,12 +765,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.import_save(payload)
                 self.reply(200, self.server.snapshot())
             elif self.path == "/api/shutdown":
-                self.server.require_setup_idle()
-                self.server.client.require_stopped()
-                self.server.coop.close()
-                self.server.servers.close()
-                self.reply(200, {"stopped": True})
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                self.server.close_runtime()
+                try:
+                    self.reply(200, {"stopped": True})
+                except ConnectionError as error:
+                    LOG.warning("Panel client disconnected before shutdown acknowledgement: %s", error)
+                finally:
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
             else:
                 self.reply(404, {"error": "Not found."})
         except (ValidationError, ValueError, UnicodeDecodeError) as error:
@@ -794,6 +814,7 @@ def main():
                 open_panel(url, args.data_dir)
             return
         server = PanelServer(("127.0.0.1", args.port), Store(args.data_dir / "settings.json"))
+        server.recover_runtime()
         url = f"http://{server.authority}"
         instance.publish(url)
         LOG.info("Panel listening at %s", url)

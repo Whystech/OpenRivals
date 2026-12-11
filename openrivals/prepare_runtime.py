@@ -231,7 +231,7 @@ def prepare(database=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Configure the bundled, firewall-isolated local ACE runtime")
+    parser = argparse.ArgumentParser(description="Configure the bundled ACE home-world runtime")
     parser.parse_args()
     try:
         print(json.dumps(prepare()))
