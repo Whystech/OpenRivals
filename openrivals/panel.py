@@ -127,7 +127,7 @@ class PanelServer(ThreadingHTTPServer):
                              "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer",
                              "hostname-multiplayer", "inventory-editor", "account-inventory", "inventory-batch", "catalogue-pagination",
                              "wallet-editor", "gear-progression", "server-recovery", "event-calendar", "level-rewards",
-                             "happy-hour-editor", "home-world"],
+                             "happy-hour-editor", "home-world", "world-reward-rates"],
             "npc_limits": dict(NPC_LIMITS),
             "runtime": runtime,
             "game": game,
@@ -402,9 +402,9 @@ class PanelServer(ThreadingHTTPServer):
                 self.portable_saves.require_idle()
                 self.client.require_recovery_stopped()
                 self.coop.stop_idle_host()
-                self.servers.stop_all(restart=True, npc=world.get("npc"))
+                self.servers.stop_all(restart=True, npc=world.get("npc"), rates=world["rates"])
             else:
-                self.servers.start(npc=world.get("npc"))
+                self.servers.start(npc=world.get("npc"), rates=world["rates"])
             return
         if action in ("pilot.create_game", "pilot.delete", "pilot.gender") or (action == "pilot.save" and data.get("id")):
             state = self.snapshot()

@@ -49,9 +49,15 @@ local-only application firewall blocks or administrator firewall queries to star
 Keep the dashboard open while playing. Exit the game normally before stopping
 its servers or closing the dashboard.
 
-**Rate presets are not implemented:** the general XP, drop and SPI multiplier
-presets are saved settings only; they do not affect gameplay. Use the dedicated
-**Happy Hour** page for working native
+**Local reward multipliers (v0.2.7 and later):** save XP, drop-chance and monster SPI
+multipliers under **Home world & multipliers**, then restart local servers.
+They multiply existing native bonuses, including Happy Hour and equipment:
+2x XP with a +25% bonus gives 2.5x XP. Drop chances cap at 100%, and SPI
+payouts cap at the native item limit. Fixed mission rewards, shop prices,
+trades and wallet edits are not multiplied. The page shows the current run's
+values separately from saved settings. Updated native servers are required;
+older binaries refuse non-default multipliers instead of ignoring them.
+Use the dedicated **Happy Hour** page for
 bonus percentages, weekly windows, level limits and finite activation dates.
 Enter `25` for a +25% bonus, not +2,500%. Nation and all-nation plans may stack.
 Save with clients/servers stopped, then start servers to load the settings.

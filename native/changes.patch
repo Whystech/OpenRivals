@@ -1249,18 +1249,37 @@ index 2ea174e..71d8cbf 100644
  	ATUM_DATE_TIME	m_atDAuctionStartTime;	// 경매 시작 시간
  	ATUM_DATE_TIME	m_atDAuctionEndTime;	// 경매 종료 시간
 diff --git a/Server/GameServer/FieldServer/Main/FieldIOCP.cpp b/Server/GameServer/FieldServer/Main/FieldIOCP.cpp
-index 45fbfba..8ac29c3 100644
+index 45fbfba..b36bb3c 100644
 --- a/Server/GameServer/FieldServer/Main/FieldIOCP.cpp
 +++ b/Server/GameServer/FieldServer/Main/FieldIOCP.cpp
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  //////////////////////////////////////////////////////////////////////
  
  #include "stdafx.h"
 +#include "OpenRivalsDestroyAuction.h"
++#include "OpenRivalsRewardRates.h"
  #include "FieldIOCP.h"
  #include "ResourcePack.h"
  #include "Parallel.h"
-@@ -1142,6 +1143,8 @@ BOOL CFieldIOCP::IOCPInit(void)
+@@ -327,6 +329,17 @@ void CFieldIOCP::SendAlivePacket2OtherServers(void)
+ 
+ BOOL CFieldIOCP::IOCPInit(void)
+ {
++    try
++    {
++        const OpenRivalsRewardRates &rates = OpenRivalsRewards();
++        g_pFieldGlobal->WriteSystemLogEX(TRUE, "[OpenRivals] Reward multipliers: XP=%g Drops=%g SPI=%g\r\n",
++            rates.experience, rates.drops, rates.spi);
++    }
++    catch (const std::runtime_error &error)
++    {
++        g_pFieldGlobal->WriteSystemLogEX(TRUE, "[ERROR] %s\r\n", error.what());
++        return FALSE;
++    }
+ 	BOOL	bRet = FALSE;
+ 
+ 	// 2013-06-12 by hskim, 하나의 OS 에서 서버 동시 실행
+@@ -1142,6 +1155,8 @@ BOOL CFieldIOCP::IOCPInit(void)
  	SetProgressBar(99); // 2014-03-10 by jekim, 서버 로딩 프로그래스바 창
  	m_pHappyHourEventManager = new CHappyHourEventManager(this, &m_gameEventManager);
  	m_pAtumDBManager->MakeAndEnqueueQuery(QT_LoadHappyHourEvent, NULL, 0, NULL);
@@ -1269,7 +1288,52 @@ index 45fbfba..8ac29c3 100644
  
  	///////////////////////////////////////////////////////////////////////////////
  	// 2009-09-16 by cmkwon, 세력 초기화시 어뷰징 방지 구현 - 
-@@ -4897,6 +4900,9 @@ void CFieldIOCP::OnDoHourlyWorkIOCP(ATUM_DATE_TIME *pDateTime)
+@@ -3435,7 +3450,7 @@ void CFieldIOCP::CreateDropItems(listMonsterDropItem *o_plistMonsterDropItem, CF
+ 		}
+ 
+ 		int pValue = RAND1000K();
+-		if (pMonster2Item->Probability < pValue - (Prob1000K_t)(pMonster2Item->Probability*fPlusDropItem))
++		if (OpenRivalsDropThreshold(pMonster2Item->Probability, fPlusDropItem, OpenRivalsRewards().drops) < pValue)
+ 		{// 생성 실패
+ 			
+ 			itr++;
+@@ -3503,7 +3518,7 @@ void CFieldIOCP::CreateDropItems(listMonsterDropItem *o_plistMonsterDropItem, CF
+ 			{
+ 				// 2008-04-08 by cmkwon, 게임 제한 시스템 수정 - 
+ 				//nAmount *= fPlusSPI;
+-				nAmount = max(1, (int)(nAmount * fPlusSPI));		// 2008-04-08 by cmkwon, 게임 제한 시스템 수정 - 최소 1
++				nAmount = OpenRivalsSpiAmount(nAmount, fPlusSPI, OpenRivalsRewards().spi, MAX_ITEM_COUNTS);		// 2008-04-08 by cmkwon, 게임 제한 시스템 수정 - 최소 1
+ 			}
+ 
+ 			pNewItem->CurrentCount			= nAmount;
+@@ -3597,7 +3612,7 @@ void CFieldIOCP::TestDropItems(MONSTER_INFO *pMonsterInfo, mapMonsterDropItemTes
+ 		}
+ 
+ 		int pValue = RAND1000K();
+-		if (pMonster2Item->Probability < pValue - (Prob1000K_t)(pMonster2Item->Probability*fPlusDropItem))
++		if (OpenRivalsDropThreshold(pMonster2Item->Probability, fPlusDropItem, OpenRivalsRewards().drops) < pValue)
+ 		{
+ 			
+ 			itr++;
+@@ -3630,7 +3645,7 @@ void CFieldIOCP::TestDropItems(MONSTER_INFO *pMonsterInfo, mapMonsterDropItemTes
+ 
+ 				if( MONEY_ITEM_NUMBER == pItem->ItemNum )
+ 				{
+-					DropItem.CurrentCount = max(1, (int)(nAmount * fPlusSPI));
++					DropItem.CurrentCount = OpenRivalsSpiAmount(nAmount, fPlusSPI, OpenRivalsRewards().spi, MAX_ITEM_COUNTS);
+ 				}
+ 				else
+ 				{
+@@ -3645,7 +3660,7 @@ void CFieldIOCP::TestDropItems(MONSTER_INFO *pMonsterInfo, mapMonsterDropItemTes
+ 
+ 				if( MONEY_ITEM_NUMBER == pItem->ItemNum )
+ 				{
+-					pDropItem->CurrentCount += max(1, (int)(nAmount * fPlusSPI));
++					pDropItem->CurrentCount += OpenRivalsSpiAmount(nAmount, fPlusSPI, OpenRivalsRewards().spi, MAX_ITEM_COUNTS);
+ 				}
+ 				else
+ 				{
+@@ -4897,6 +4912,9 @@ void CFieldIOCP::OnDoHourlyWorkIOCP(ATUM_DATE_TIME *pDateTime)
  
  void CFieldIOCP::OnDoMinutelyWorkIOCP(ATUM_DATE_TIME *pDateTime)
  {
@@ -1279,7 +1343,7 @@ index 45fbfba..8ac29c3 100644
  	///////////////////////////////////////////////////////////////////////////////
  	// 2006-05-30 by cmkwon
  	g_pFieldGlobal->ChecklRequestInCRTLib();
-@@ -5034,133 +5040,76 @@ void CFieldIOCP::OnDoMinutelyWorkIOCP(ATUM_DATE_TIME *pDateTime)
+@@ -5034,133 +5052,76 @@ void CFieldIOCP::OnDoMinutelyWorkIOCP(ATUM_DATE_TIME *pDateTime)
  
  	// 2014-01-03 by jhseol&bckim, 파괴경매장 - 경매 시작 및 종료
  #ifdef SC_DESTROY_AUCTION_JHSEOL_BCKIM_SSJUNG	// - 경매 시작 및 종료
@@ -1484,22 +1548,23 @@ index 45fbfba..8ac29c3 100644
  	// end 2014-01-03 by jhseol&bckim, 파괴경매장 - 경매 시작 및 종료
  
 diff --git a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
-index fb78afa..e3a3bf1 100644
+index fb78afa..a760559 100644
 --- a/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
 +++ b/Server/GameServer/FieldServer/Main/FieldIOCPSocket.cpp
-@@ -4,6 +4,11 @@
+@@ -4,6 +4,12 @@
  
  
  #include "stdafx.h"
 +#include "OpenRivalsNativeSaveOperation.h"
 +#include "OpenRivalsDestroyAuction.h"
 +#include "OpenRivalsMapMonitor.h"
++#include "OpenRivalsRewardRates.h"
 +#include <float.h>
 +#include <limits>
  #include "AtumSJ.h"						// 2011-11-15 by hskim, EP4 [트리거 시스템] - 버닝맵 경험치 추가
  #include "FieldIOCPSocket.h"
  #include "FieldIOCP.h"
-@@ -312,6 +317,9 @@ void CFieldIOCPSocket::InitFieldIOCPSocket(void)
+@@ -312,6 +318,9 @@ void CFieldIOCPSocket::InitFieldIOCPSocket(void)
  
  void CFieldIOCPSocket::ResetAllVariables(EnumResetVarType type)
  {
@@ -1509,7 +1574,16 @@ index fb78afa..e3a3bf1 100644
  //	DBGOUT("ResetAllVariables(%d)\r\n", type);
  
  	/*/////////////////////////////////////////////////////////////////////////
-@@ -6729,8 +6737,19 @@ int CFieldIOCPSocket::RechargeBullet(ITEM_GENERAL *pItemWeapon, BOOL bBulletCons
+@@ -780,7 +789,7 @@ float CFieldIOCPSocket::GetPlusRateExp(INT nInSamePartyCount/*=1*/)
+ 	// 2012-10-12 by jhjang 해피 아워 경험치 보너스 시스템 리뉴얼
+ 
+ 
+-	return fRetExp + m_ParamFactor.pfm_DROP_EXP + m_ItemManager.m_cashPremiumCardInfo.fExpRate;
++	return OpenRivalsExperienceRate(fRetExp + m_ParamFactor.pfm_DROP_EXP + m_ItemManager.m_cashPremiumCardInfo.fExpRate);
+ }
+ float CFieldIOCPSocket::GetPlusRateSPI(void)
+ {
+@@ -6729,8 +6738,19 @@ int CFieldIOCPSocket::RechargeBullet(ITEM_GENERAL *pItemWeapon, BOOL bBulletCons
  	return nRechargeCount;
  }
  
@@ -1530,7 +1604,7 @@ index fb78afa..e3a3bf1 100644
  	if (pItemWeapon != NULL)
  	{
  		////////////////////////////////////////////////////////////////////////////////
-@@ -8187,6 +8206,16 @@ BOOL CFieldIOCPSocket::OnRecvdPacketFieldServer(const char* pPacket, int nLength
+@@ -8187,6 +8207,16 @@ BOOL CFieldIOCPSocket::OnRecvdPacketFieldServer(const char* pPacket, int nLength
  				}
  			}
  			break;
@@ -1547,7 +1621,7 @@ index fb78afa..e3a3bf1 100644
  		case T_FM_GET_MAP_USER_COUNTS:
  			// 2011-11-18 by shcho, 서버다운 프리페어서버다운 제거 처리 - 등록된 IP가 아니면 처리안되도록 한다.
  			if(FALSE==g_pFieldGlobal->CheckAllowedToolIP(this->GetPeerIP()))
-@@ -32089,12 +32118,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+@@ -32089,12 +32119,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
  	{
  		// 바로 결과 처리한다
  
@@ -1563,7 +1637,7 @@ index fb78afa..e3a3bf1 100644
  		{
  			SendErrorMessage(T_FC_QUEST_ACCEPT_QUEST, ERR_PROTOCOL_QUEST_RESULT_PROCESS_FAILED);
  			return RES_BREAK;
-@@ -32106,6 +32136,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+@@ -32106,6 +32137,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
  			QPARAM_DELETE_QUEST *pQDeleteQuest		= new QPARAM_DELETE_QUEST;
  			pQDeleteQuest->CharacterUniqueNumber	= m_character.CharacterUniqueNumber;
  			pQDeleteQuest->QuestIndex				= pFCharQuest->QuestIndex;
@@ -1572,7 +1646,7 @@ index fb78afa..e3a3bf1 100644
  			ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_DeleteQuest, this, m_character.AccountUniqueNumber, pQDeleteQuest);
  
  			m_mapQuest.deleteLock(pFCharQuest->QuestIndex);
-@@ -32121,6 +32153,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
+@@ -32121,6 +32154,8 @@ ProcessResult CFieldIOCPSocket::Process_FC_QUEST_ACCEPT_QUEST(const char* pPacke
  			pQUpdateQuest->QuestIndex				= pFCharQuest->QuestIndex;
  			pQUpdateQuest->QuestState				= pFCharQuest->QuestState;
  			pQUpdateQuest->QuestProgressTimeInSecond	= this->GetTotalPlayTimeInSeconds() - pFCharQuest->QuestPlayTimeStamp;	// 2006-08-31 by cmkwon, 퀘스트 진행 시간 저장
@@ -1581,7 +1655,7 @@ index fb78afa..e3a3bf1 100644
  			ms_pFieldIOCP->m_pAtumDBManager->MakeAndEnqueueQuery(QT_UpdateQuestState, this, m_character.AccountUniqueNumber, pQUpdateQuest);
  
  			// send log
-@@ -32308,8 +32342,16 @@ BOOL CFieldIOCPSocket::ProcessQuestStartAction(MapIndex_t *o_pWarpMapIndex, BOOL
+@@ -32308,8 +32343,16 @@ BOOL CFieldIOCPSocket::ProcessQuestStartAction(MapIndex_t *o_pWarpMapIndex, BOOL
  }
  
  // 2007-03-06 by cmkwon, 보상경험치를 넘기는 output 인자추가(int *o_pnExpOfCompensation)
@@ -1599,7 +1673,7 @@ index fb78afa..e3a3bf1 100644
  	*o_pnExpOfCompensation		= 0;	// 2007-03-06 by cmkwon
  
  	int i = 0;
-@@ -32523,6 +32565,9 @@ BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQ
+@@ -32523,6 +32566,9 @@ BOOL CFieldIOCPSocket::ProcessQuestResult(int *o_pnExpOfCompensation, CQuest *pQ
  // 		}
  // 	}
  
@@ -1609,7 +1683,7 @@ index fb78afa..e3a3bf1 100644
  	if (pQuestInfo->EndPayBonusStat > 0)
  	{
  		// 보너스 스탯만 변경함		
-@@ -36937,7 +36982,7 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
+@@ -36937,7 +36983,7 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
  	ITEM_GENERAL *pItemTenderItem = m_ItemManager.GetItemGeneralByItemNumFirstCreateTimeInCharacter(DESTROY_AUCTION_TENDET_ITEM_NUM_LIMITED, ITEM_IN_CHARACTER);
  	// End. 2014-07-04 by bckim, 무료지급 입찰권 속성 변경 
  
@@ -1618,7 +1692,7 @@ index fb78afa..e3a3bf1 100644
  	{	// 우선 기간제 입찰권이 있는지 확인 없으면 무제한 입찰권 확인
  		pItemTenderItem = m_ItemManager.GetFirstItemGeneralByItemNum(DESTROY_AUCTION_TENDET_ITEM_NUM_UNLIMITED, ITEM_IN_CHARACTER);
  		if ( NULL == pItemTenderItem )
-@@ -36971,79 +37016,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
+@@ -36971,79 +37017,13 @@ ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_TENDER_REQUEST(const
  		return RES_BREAK;
  	}
  
@@ -1705,7 +1779,7 @@ index fb78afa..e3a3bf1 100644
  }
  
  ProcessResult CFieldIOCPSocket::Process_FC_DESTROY_AUCTION_GET_REQUEST(const char* pPacket, int nLength, int &nBytesUsed)
-@@ -37314,3 +37293,138 @@ int CFieldIOCPSocket::GetCombatPower()
+@@ -37314,3 +37294,138 @@ int CFieldIOCPSocket::GetCombatPower()
  }
  // end 2014-03-14 by jekim, 전투력 로그 추가
  

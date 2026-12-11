@@ -356,6 +356,7 @@ class HttpTests(unittest.TestCase):
     def test_recovery_controls_work_without_sql_and_require_authenticated_safe_actions(self):
         world = self.store.snapshot()["worlds"][0]
         world["npc"] = {"respawn_speed": 2, "population": 3}
+        world["rates"] = {"experience": 7.5, "drops": 2, "spi": 4}
         self.store.mutate("world.save", world)
         payload = json.dumps({"action": "server.stop_all", "data": {}})
         status, _ = self.request("POST", "/api/servers/action", payload, authenticated=False)
@@ -373,7 +374,7 @@ class HttpTests(unittest.TestCase):
                 "action": "server.restart", "data": {},
             }))
             self.assertEqual(status, 200)
-            stop.assert_called_once_with(restart=True, npc=self.store.snapshot()["worlds"][0]["npc"])
+            stop.assert_called_once_with(restart=True, npc=world["npc"], rates=world["rates"])
             stop.reset_mock()
             status, _ = self.request("POST", "/api/servers/action", json.dumps({
                 "action": "pilot.delete", "data": {},
@@ -947,11 +948,15 @@ class HttpTests(unittest.TestCase):
 
     def test_server_controls_are_authenticated_and_remote_presets_are_rejected(self):
         servers = self.fake_servers()
+        world = self.store.snapshot()["worlds"][0]
+        world["rates"] = {"experience": 7.5, "drops": 2, "spi": 4}
+        self.store.mutate("world.save", world)
         body = json.dumps({"action": "server.start", "data": {}})
         self.assertEqual(self.request("POST", "/api/action", body, authenticated=False)[0], 403)
         servers.start.assert_not_called()
         self.assertEqual(self.request("POST", "/api/action", body)[0], 200)
-        servers.start.assert_called_once()
+        world = self.store.snapshot()["worlds"][0]
+        servers.start.assert_called_once_with(npc=world.get("npc"), rates=world["rates"])
         world = self.store.snapshot()["worlds"][0]
         world.pop("id")
         world.update(name="Friend", host="friend.example", kind="remote")

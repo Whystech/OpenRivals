@@ -18,7 +18,7 @@ from .market import Market
 from .mission_credits import MissionCredits
 from .destruction_auction import DestructionAuction
 from .prepare_runtime import PRIVATE, SERVER, RuntimeSetupError, check_system, sync_client_engine_reference
-from .storage import NPC_DEFAULTS, ROOT, npc_settings
+from .storage import NPC_DEFAULTS, RATE_KEYS, ROOT, npc_settings, rates as reward_rates
 from .transformation_cards import TransformationCards
 
 
@@ -384,6 +384,7 @@ class GameServers:
         self.startup_steps = []
         self.map_progress = self.monitor.snapshot()
         self.npc_settings = dict(NPC_DEFAULTS)
+        self.reward_rates = dict.fromkeys(RATE_KEYS, 1)
         self.auction_environment = {}
         self.discover = discover or detect_native_processes
         self.detected = []
@@ -432,6 +433,10 @@ class GameServers:
         for name, marker in required:
             if marker not in (SERVER / "Bin" / f"{name}.exe").read_bytes():
                 raise RuntimeSetupError(f"{name} does not support NPC tuning. Build/deploy the updated native servers first.")
+        if any(value != 1 for value in self.reward_rates.values()):
+            image = (SERVER / "Bin" / "FieldServer.exe").read_bytes()
+            if not all(marker in image for marker in (b"OPENRIVALS_XP_RATE", b"OPENRIVALS_DROP_RATE", b"OPENRIVALS_SPI_RATE")):
+                raise RuntimeSetupError("XP/drop/SPI multipliers require the updated native FieldServer. Build/deploy it first.")
         market = Market(Database())
         market.initialize()
         TransformationCards().prepare_server(SERVER)
@@ -456,7 +461,10 @@ class GameServers:
         return subprocess.Popen(
             [str(SERVER / "Bin" / f"{name}.exe")], cwd=SERVER / "Bin", startupinfo=startup,
             env={**os.environ, **self.auction_environment, "OPENRIVALS_NPC_RESPAWN": str(self.npc_settings["respawn_speed"]),
-                 "OPENRIVALS_NPC_POPULATION": str(self.npc_settings["population"]), "OPENRIVALS_PANEL_STARTUP": "1"},
+                 "OPENRIVALS_NPC_POPULATION": str(self.npc_settings["population"]), "OPENRIVALS_PANEL_STARTUP": "1",
+                 "OPENRIVALS_XP_RATE": str(self.reward_rates["experience"]),
+                 "OPENRIVALS_DROP_RATE": str(self.reward_rates["drops"]),
+                 "OPENRIVALS_SPI_RATE": str(self.reward_rates["spi"])},
         )
 
     def snapshot(self):
@@ -481,6 +489,7 @@ class GameServers:
                 "detected": [{"name": name, "pid": process.pid} for name, process in self.detected
                              if process.poll() is None],
                 "npc": dict(self.npc_settings),
+                "rates": dict(self.reward_rates),
                 "startup": {
                     "completed": sum(step["state"] == "ready" for step in self.startup_steps),
                     "total": len(self.startup_steps),
@@ -495,12 +504,13 @@ class GameServers:
                 ],
             }
 
-    def start(self, npc=None):
+    def start(self, npc=None, rates=None):
         settings = npc_settings(NPC_DEFAULTS if npc is None else npc)
+        rewards = reward_rates(dict.fromkeys(RATE_KEYS, 1) if rates is None else rates)
         with self.lock:
             if self.state in ("starting", "running"):
-                if settings != self.npc_settings:
-                    raise RuntimeSetupError("Stop the servers before applying different NPC settings.")
+                if settings != self.npc_settings or rewards != self.reward_rates:
+                    raise RuntimeSetupError("Stop the servers before applying different NPC or reward settings.")
                 return
             if self.state == "stopping" or any(p.poll() is None for p in self.processes.values()):
                 raise RuntimeSetupError("Wait for the previous game-server processes to stop.")
@@ -511,6 +521,7 @@ class GameServers:
                 raise RuntimeSetupError("Native servers from this installation are already running. Use Stop all or Restart.")
             self.state, self.message, self.error = "starting", "Checking local runtime isolation...", None
             self.npc_settings = settings
+            self.reward_rates = rewards
             self.processes = {}
             self.started_at = time.monotonic()
             self.startup_elapsed = 0
@@ -543,8 +554,9 @@ class GameServers:
             self.worker = threading.Thread(target=self._stop, daemon=True)
             self.worker.start()
 
-    def stop_all(self, *, restart=False, npc=None):
+    def stop_all(self, *, restart=False, npc=None, rates=None):
         settings = npc_settings(NPC_DEFAULTS if npc is None else npc)
+        rewards = reward_rates(dict.fromkeys(RATE_KEYS, 1) if rates is None else rates)
         with self.lock:
             if self.state == "starting":
                 if restart:
@@ -558,10 +570,10 @@ class GameServers:
                 raise RuntimeSetupError(self.detection_error)
             self.restart_requested = restart
             self.state, self.message = "stopping", "Stopping all verified servers from this installation..."
-            self.worker = threading.Thread(target=self._recover, args=(restart, settings), daemon=True)
+            self.worker = threading.Thread(target=self._recover, args=(restart, settings, rewards), daemon=True)
             self.worker.start()
 
-    def _recover(self, restart, settings):
+    def _recover(self, restart, settings, rewards):
         self._stop(include_detected=True)
         if restart:
             with self.lock:
@@ -569,7 +581,7 @@ class GameServers:
                     return
                 self.restart_requested = False
                 try:
-                    self.start(npc=settings)
+                    self.start(npc=settings, rates=rewards)
                 except (OSError, ValueError, RuntimeError) as error:
                     self.state, self.error = "failed", f"Server restart failed: {error}"
                     self.message = self.error

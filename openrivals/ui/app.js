@@ -922,6 +922,15 @@ function render(liveOnly = false) {
         : "Prepare the local runtime in Server & panel before launching.";
   }
   const servers = state.servers;
+  const rewardRatesAvailable = state.api_features?.includes("world-reward-rates");
+  $("#rates-fields").disabled = !rewardRatesAvailable;
+  $("#rates-applied").textContent = !rewardRatesAvailable
+    ? "Close and reopen the dashboard after exiting the game to load working XP/drop/SPI controls. Refreshing this page alone does not update the backend."
+    : ["starting", "running"].includes(servers.state) && servers.rates
+      ? `Current server run: ${servers.rates.experience}\u00d7 XP / ${servers.rates.drops}\u00d7 drops / ${servers.rates.spi}\u00d7 SPI. Saved changes wait for a restart.`
+      : ["detected", "unknown", "stopping"].includes(servers.state)
+        ? "Active multipliers cannot be confirmed until a managed server start. Stop all servers, then start with the saved settings."
+        : "Servers are stopped. Saved reward multipliers apply on the next local start.";
   renderEventControls();
   if (["#events", "#happy-hour"].includes(location.hash) && !eventData && !eventLoading && !eventTimer) loadEvents();
   const npc = servers.npc;

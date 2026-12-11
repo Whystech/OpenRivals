@@ -268,13 +268,14 @@
             <label for="server-path">Server folder</label><input id="server-path" name="server_path" readonly>
           </details>
           <fieldset id="rates-fields">
-            <legend>Local rate preset</legend>
-            <p class="hint">Not implemented: XP, drop and SPI presets do not affect gameplay. NPC spawning controls below work separately.</p>
+            <legend>Local reward multipliers</legend>
+            <p class="hint">Scale bonus-eligible XP gains, item drop chances and monster SPI payouts. These multiply existing Happy Hour and item bonuses; they do not change shop prices, wallet edits or fixed mission rewards. Drop chances cap at 100%; SPI payouts cap at the native item limit. Save, then restart local servers to apply.</p>
             <div class="rate-inputs">
               <div><label for="rate-xp">Experience &times;</label><input id="rate-xp-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-xp" aria-label="Experience multiplier"><input id="rate-xp" name="experience" type="number" min="0.1" max="1000" step="any" required></div>
               <div><label for="rate-drops">Drops &times;</label><input id="rate-drops-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-drops" aria-label="Drops multiplier"><input id="rate-drops" name="drops" type="number" min="0.1" max="1000" step="any" required></div>
               <div><label for="rate-spi">SPI &times;</label><input id="rate-spi-slider" type="range" min="0.1" max="1000" step="0.1" value="1" data-multiplier="rate-spi" aria-label="SPI multiplier"><input id="rate-spi" name="spi" type="number" min="0.1" max="1000" step="any" required></div>
             </div>
+            <p id="rates-applied" class="hint" role="status"></p>
           </fieldset>
           <fieldset id="npc-fields">
             <legend>NPC spawning</legend>

@@ -11,16 +11,38 @@ library serves a local HTML/CSS/JavaScript interface in an Edge/Chrome app windo
 No npm packages, Electron or .NET SDK are needed. Native item pictures use Pillow;
 paired multiplayer uses cryptography for its local TLS identity.
 
+## Native reward multipliers (v0.2.7 and later)
+
+The home world's saved `rates` are passed to managed starts/restarts as
+`OPENRIVALS_XP_RATE`, `OPENRIVALS_DROP_RATE` and `OPENRIVALS_SPI_RATE`.
+The FieldServer validates/caches these at startup and logs the applied values.
+The dashboard reports the current run separately from the next saved values;
+changing settings does not mutate a running server.
+
+XP multiplies the existing bonus-eligible `GetPlusRateExp` result. Item drops
+scale the final native probability threshold, including party/Happy Hour
+bonuses, capped at 1,000,000. SPI scales the native monster payout including
+party/Happy Hour bonuses, capped at `MAX_ITEM_COUNTS` using double arithmetic
+before the integer conversion. Fixed mission payouts, shops, trades and wallet
+edits remain unchanged. No Happy Hour rows or item templates are rewritten.
+Clients and visiting friends receive the host's authoritative rewards.
+
+`tests\native_reward_rates_test.cpp` exercises the shared native calculations
+and validation; compile/run it with the x86 Visual Studio environment.
+`tests.test_servers` and `tests.test_panel` cover saved-rate starts/restarts.
+The updated FieldServer is required for non-default rates; preflight rejects
+older binaries instead of silently ignoring saved values.
+
 ## Windows download
 
-The **private v0.2.6 full release** includes the exact deployed client assets,
+The **private v0.2.7 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.2.6.exe` and **every**
-   `OpenRivals-0.2.6-runtime.partNNN` asset from the private release into the
+1. Download `OpenRivals-Setup-0.2.7.exe` and **every**
+   `OpenRivals-0.2.7-runtime.partNNN` asset from the private release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -851,7 +873,7 @@ than also calling the separate, offline web-shop item injector.
 
 **World tools > Home world & multipliers > NPC spawning** independently controls ordinary NPC respawn
 speed (0.1-20x) and population (0.1-50x). Sliders include exact numeric entry;
-XP/drop/SPI sliders remain saved presets, not applied game rates.
+XP/drop/SPI multipliers apply through the separate native reward paths described above.
 Defaults preserve the original behavior.
 Save settings and restart local servers to apply; the current run's settings are
 shown separately. Faster respawn divides ordinary spawn delays; population scales

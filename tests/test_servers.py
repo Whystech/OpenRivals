@@ -17,6 +17,25 @@ from openrivals.servers import DetectedProcess, GameServers, SERVERS, StartupLog
 
 
 class NativeUpdateTests(unittest.TestCase):
+    def test_non_default_reward_rates_reject_an_unsupported_field_server_before_sql_migrations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server = root / "Server"
+            (server / "Bin").mkdir(parents=True)
+            (server / "Bin" / "FieldServer.exe").write_bytes(b"MZ old native server")
+            private = root / "private"
+            private.mkdir()
+            (private / "runtime.json").write_text(json.dumps({"server_path": str(server), "version": 1}))
+            runtime = GameServers()
+            runtime.reward_rates = {"experience": 2, "drops": 1, "spi": 1}
+            with patch("openrivals.servers.SERVER", server), patch("openrivals.servers.PRIVATE", private), \
+                    patch("openrivals.servers.check_system"), patch("openrivals.servers.Database") as database, \
+                    patch("openrivals.servers.apply_pending_field_update"), patch("openrivals.servers.Market") as market:
+                database.return_value.status.return_value = {"ready": True}
+                with self.assertRaisesRegex(RuntimeSetupError, "updated native FieldServer"):
+                    runtime._preflight()
+            market.assert_not_called()
+
     def test_staged_update_is_hash_checked_backed_up_and_never_touches_running_servers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -255,10 +274,12 @@ class ServerTests(unittest.TestCase):
         original = list(self.children.values())
         orphan = Process(900)
         self.runtime.discover = lambda: [("NPCServer", orphan)] if orphan.poll() is None else []
-        self.runtime.stop_all(restart=True, npc={"respawn_speed": 2, "population": 3})
+        rewards = {"experience": 7.5, "drops": 2, "spi": 4}
+        self.runtime.stop_all(restart=True, npc={"respawn_speed": 2, "population": 3}, rates=rewards)
         state = self.wait()
         self.assertEqual(state["state"], "running")
         self.assertEqual(state["npc"], {"respawn_speed": 2, "population": 3})
+        self.assertEqual(state["rates"], rewards)
         self.assertTrue(all(process.poll() is not None for process in original))
         self.assertIsNotNone(orphan.poll())
         self.assertEqual(self.closed[:2], ["NPCServer", "NPCServer"])
@@ -375,6 +396,30 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(environment["OPENRIVALS_NPC_POPULATION"], "50")
         self.assertEqual(environment["OPENRIVALS_PANEL_STARTUP"], "1")
         self.runtime.close()
+
+    def test_reward_rates_apply_to_native_environment_and_stay_fixed_until_restart(self):
+        rewards = {"experience": 2.5, "drops": 3, "spi": 4}
+        self.runtime.start(rates=rewards)
+        self.assertEqual(self.wait()["rates"], rewards)
+        rewards["drops"] = 9
+        self.assertEqual(self.runtime.snapshot()["rates"]["drops"], 3)
+        with self.assertRaisesRegex(RuntimeSetupError, "Stop the servers"):
+            self.runtime.start(rates=rewards)
+        with patch("openrivals.servers.os.environ", {"OPENRIVALS_XP_RATE": "999"}), \
+                patch("openrivals.servers.subprocess.Popen") as spawn:
+            self.runtime._spawn("FieldServer")
+        environment = spawn.call_args.kwargs["env"]
+        self.assertEqual(environment["OPENRIVALS_XP_RATE"], "2.5")
+        self.assertEqual(environment["OPENRIVALS_DROP_RATE"], "3")
+        self.assertEqual(environment["OPENRIVALS_SPI_RATE"], "4")
+        self.runtime.close()
+
+    def test_invalid_reward_rates_never_start_native_processes(self):
+        for value in (0, 1001, float("nan"), True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.runtime.start(rates={"experience": value, "drops": 1, "spi": 1})
+        self.preflight.assert_not_called()
+        self.assertEqual(self.children, {})
 
     def test_progress_identifies_pending_field_listener_and_incomplete_steps(self):
         entered, release = threading.Event(), threading.Event()
