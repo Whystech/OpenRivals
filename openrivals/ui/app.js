@@ -1179,7 +1179,7 @@ function renderMultiplayer() {
   $("#multiplayer-status").textContent = !available
     ? "Restart the dashboard backend to load paired multiplayer support."
     : away?.active
-      ? `${away.stage.toUpperCase()} / last durable local checkpoint ${Math.floor(age)}s ago. ${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
+      ? `Away session (${away.stage}) / last durable local checkpoint ${Math.floor(age)}s ago. ${!clientActive ? "The game client is closed, but this session remains paired until you return to solo. " : ""}${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
       : away?.notice || (multiplayer?.hosting
         ? `${multiplayer.guests} connected guest(s). Friend connections use TCP 15105.`
         : "Start game servers to play at home and accept friend connections.");

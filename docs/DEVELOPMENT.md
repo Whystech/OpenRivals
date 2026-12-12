@@ -514,7 +514,7 @@ characters. Account-wide balances are transferred once, not copied per gear.
 
 Single-character payloads retain format 1 compatibility; multi-character
 payloads use format 2 and allow up to three distinct, same-account characters.
-Both peers advertise portable-save capability 2, so mixed old/new multiplayer
+Both peers advertise portable-save capability 3, so mixed old/new multiplayer
 builds are rejected before uploading a save. Inventory editing uses the same
 full-roster checkpoint history, not a local-only workaround. Native save errors
 on the active slot still abort capture; offline sibling slots do not hide an
@@ -535,8 +535,12 @@ overwrite newer local gameplay. The import journal blocks game-state changes
 until an interrupted import is resumed. Only an uncommitted import can be
 cancelled; committed SQL must finish publishing its profile/checkpoint.
 
-Transfer is refused for shared/escrowed items, market/auction records and
-unclaimed account cash-store items. Guild/party identities are cleared; mail
+Transfer is refused for shared/escrowed items and market/auction records.
+An account's single active premium-card record and its expiry travel with the
+pilot, replacing that account's record on import; the SQL identity is regenerated
+on the destination. Multiple premium-card records are rejected rather than
+silently dropped. Older checkpoints without a card remain importable.
+Guild/party identities are cleared; mail
 and other host social state do not travel. Offset mismatches are allowed, but
 timed-item dates are not converted and may expire earlier or later. Both peers
 need a build containing this change; older builds still reject mismatches. History files and
@@ -548,6 +552,10 @@ items, delayed XP, timed items and critical character fields into a bounded,
 per-account queued transaction. It acknowledges a correlated request only after
 all required writes and the commit succeed; failure does not advance the copied
 save baselines. Legacy save calls retain their existing behavior.
+Closing the game client does not end an away session. The dashboard keeps its
+last durable checkpoint until **Return to solo** completes, or, if the host is
+unavailable, **Host unavailable: use last local checkpoint** is explicitly
+confirmed. Unreceived host progress is lost with the latter recovery option.
 
 The deployed FieldServer builds, and focused transaction/protocol tests plus
 real SQL temporary-table tests cover rollback, late statement errors, missing

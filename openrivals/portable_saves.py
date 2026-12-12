@@ -63,8 +63,8 @@ IF EXISTS(SELECT 1 FROM dbo.td_Store WHERE AccountUniqueNumber=@account
 IF EXISTS(SELECT 1 FROM dbo.td_Market WHERE AccountUniqueNumber=@account)
     OR EXISTS(SELECT 1 FROM dbo.td_Auction WHERE AccountUID=@account)
     THROW 50103, 'Resolve host market/auction records before transferring this pilot.', 1;
-IF EXISTS(SELECT 1 FROM atum2_db_account.dbo.td_AccountCashStore WHERE AccountUniqueNumber=@account)
-    THROW 50104, 'Claim account cash-store items before transferring this pilot.', 1;
+IF (SELECT COUNT(*) FROM atum2_db_account.dbo.td_AccountCashStore WHERE AccountUniqueNumber=@account)>1
+    THROW 50104, 'Multiple account premium-card records cannot be transferred.', 1;
 """
 
 
@@ -108,9 +108,12 @@ def schema_columns(schema):
 
 
 def validate_payload(payload, schema):
-    if not isinstance(payload, dict) or set(payload) != {
+    if not isinstance(payload, dict) or set(payload) not in ({
         "format", "profile", "owner", "schema_digest", "utc_offset_minutes", "captured_at", "tables", "mileage"
-    } or type(payload["format"]) is not int or payload["format"] not in (1, 2):
+    }, {
+        "format", "profile", "owner", "schema_digest", "utc_offset_minutes", "captured_at", "tables", "mileage",
+        "premium_card",
+    }) or type(payload["format"]) is not int or payload["format"] not in (1, 2):
         raise ValidationError("Unsupported native portable-save format.")
     if payload["schema_digest"] != schema_digest(schema):
         raise ValidationError("Save schema/collation mismatch. Use a compatible OpenRivals build.")
@@ -131,6 +134,19 @@ def validate_payload(payload, schema):
         raise ValidationError("Invalid portable mileage balance.")
     if type(payload["captured_at"]) not in (int, float) or not math.isfinite(payload["captured_at"]):
         raise ValidationError("Invalid checkpoint capture time.")
+    card = payload.get("premium_card")
+    if card is not None:
+        if (not isinstance(card, dict) or set(card) != {"ItemNum", "CreatedTime", "UpdatedTime", "ExpireTime"}
+                or type(card["ItemNum"]) is not int or not 1 <= card["ItemNum"] <= 2**31 - 1):
+            raise ValidationError("Invalid account premium-card record.")
+        for field in ("CreatedTime", "UpdatedTime", "ExpireTime"):
+            value = card[field]
+            try:
+                date = datetime.fromisoformat(value) if isinstance(value, str) else None
+            except ValueError:
+                date = None
+            if value is not None and (date is None or date.year < 1753 or date.tzinfo is not None):
+                raise ValidationError(f"Invalid account premium-card {field}.")
     tables = payload["tables"]
     if not isinstance(tables, dict) or set(tables) != set(SPECS):
         raise ValidationError("The save is incomplete or contains unsupported tables.")
@@ -242,6 +258,8 @@ def document_xml(tables):
 
 def fingerprint(payload, *, utc_offset_minutes=None):
     content = {key: value for key, value in payload.items() if key != "captured_at"}
+    if content.get("premium_card") is None:
+        content.pop("premium_card", None)
     if utc_offset_minutes is not None:
         content["utc_offset_minutes"] = utc_offset_minutes
     content["tables"] = {
@@ -365,6 +383,8 @@ class PortableSaves:
             OWNER_GUARDS, schema_query(),
             "SELECT @account AS account,@character AS character;",
             "SELECT MileagePoints AS mileage FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile;",
+            "SELECT ItemNum,CreatedTime,UpdatedTime,ExpireTime"
+            " FROM atum2_db_account.dbo.td_AccountCashStore WHERE AccountUniqueNumber=@account;",
         ]
         for table, (_, where, selection) in SPECS.items():
             fields = "*" if selection is None else ",".join(f"[{c}]" for c in selection)
@@ -374,8 +394,8 @@ class PortableSaves:
         result = self.database.query("atum2_db_1", "\n".join(statements), [
             {"name": "@profile", "type": "VarChar", "size": 32, "value": profile["id"]},
         ])
-        schema, owners, mileage, *data = result
-        if len(owners) != 1 or len(mileage) != 1 or len(data) != len(SPECS):
+        schema, owners, mileage, cards, *data = result
+        if len(owners) != 1 or len(mileage) != 1 or len(cards) > 1 or len(data) != len(SPECS):
             raise DatabaseError("The native export did not return a complete pilot snapshot.")
         tables = dict(zip(SPECS, data))
         character = next((row for row in tables["td_Character"]
@@ -388,6 +408,7 @@ class PortableSaves:
             "profile": profile, "owner": owners[0], "schema_digest": schema_digest(schema),
             "utc_offset_minutes": utc_offset(), "captured_at": time.time(),
             "tables": tables, "mileage": mileage[0]["mileage"],
+            "premium_card": cards[0] if cards else None,
         }
         validate_payload(payload, schema)
         return payload
@@ -558,6 +579,11 @@ class PortableSaves:
                 statements.append(f"INSERT INTO {qualified(table)}({','.join(fields)})"
                                   f" SELECT {','.join(expressions)} FROM {source} src{order};")
         statements.extend((
+            "DELETE FROM atum2_db_account.dbo.td_AccountCashStore WHERE AccountUniqueNumber=@portable_account;",
+            "IF @premium_item IS NOT NULL INSERT INTO atum2_db_account.dbo.td_AccountCashStore"
+            " (AccountUniqueNumber,ItemNum,CreatedTime,UpdatedTime,ExpireTime)"
+            " VALUES(@portable_account,@premium_item,CONVERT(datetime2(7),@premium_created,126),"
+            " CONVERT(datetime2(7),@premium_updated,126),CONVERT(datetime2(7),@premium_expires,126));",
             "UPDATE dbo.OpenRivalsPilot SET MileagePoints=@mileage WHERE ProfileID=@profile;",
             "DELETE FROM dbo.OpenRivalsPortableImport WHERE ProfileID=@profile;"
             " INSERT INTO dbo.OpenRivalsPortableImport VALUES(@profile,@checkpoint); END;"
@@ -569,4 +595,14 @@ class PortableSaves:
             {"name": "@mileage", "type": "Int", "value": payload["mileage"]},
             {"name": "@source_character", "type": "Int", "value": payload["owner"]["character"]},
         ))
+        card = payload.get("premium_card") or {}
+        parameters.extend(
+            {"name": name, "type": kind, "size": 40 if kind == "NVarChar" else None, "value": card.get(field)}
+            for name, kind, field in (
+                ("@premium_item", "Int", "ItemNum"),
+                ("@premium_created", "NVarChar", "CreatedTime"),
+                ("@premium_updated", "NVarChar", "UpdatedTime"),
+                ("@premium_expires", "NVarChar", "ExpireTime"),
+            )
+        )
         self.database.query("atum2_db_1", "\n".join(statements), parameters)

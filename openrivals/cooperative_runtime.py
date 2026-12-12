@@ -23,7 +23,7 @@ def build_compatibility(database):
         """)[0][0]["digest"]
     with (CLIENT / "Engine.atm").open("rb") as file:
         engine = hashlib.file_digest(file, "sha256").hexdigest()
-    return {"protocol": 1, "portable_save": 2, "engine": engine,
+    return {"protocol": 1, "portable_save": 3, "engine": engine,
             "version": list(client_version()), "items": items}
 
 

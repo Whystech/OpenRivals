@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,7 @@ class PortableTests(unittest.TestCase):
             return []
         data = self.current_payload
         return [self.schema, [data["owner"]], [{"mileage": data["mileage"]}],
+                [data["premium_card"]] if data.get("premium_card") else [],
                 *[data["tables"][table] for table in SPECS]]
 
     def external_checkpoint(self):
@@ -97,6 +99,52 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(loaded["payload"]["tables"]["td_Store"][0]["UniqueNumber"], 9007199254740993)
         self.assertEqual(loaded["payload"]["profile"]["pilot_face"], 0)
         self.guard.assert_called_once()
+
+    def test_premium_card_round_trips_with_new_identity_and_old_checkpoints_stay_readable(self):
+        card = {"ItemNum": 7000022, "CreatedTime": "2026-12-01T10:00:00",
+                "UpdatedTime": "2026-12-02T10:00:00", "ExpireTime": "2027-01-01T10:00:00"}
+        self.current_payload["premium_card"] = card
+        self.store.import_pilot(self.profile)
+        checkpoint = self.saves.capture(self.profile["id"])
+        self.assertEqual(checkpoint["payload"]["premium_card"], card)
+        self.saves.restore(checkpoint)
+        sql, parameters = self.applied[0]
+        self.assertIn("DELETE FROM atum2_db_account.dbo.td_AccountCashStore WHERE AccountUniqueNumber=@portable_account", sql)
+        self.assertIn("INSERT INTO atum2_db_account.dbo.td_AccountCashStore", sql)
+        self.assertNotIn("UniqueNumber,AccountUniqueNumber,ItemNum", sql)
+        self.assertEqual(next(p["value"] for p in parameters if p["name"] == "@premium_expires"), card["ExpireTime"])
+        changed = copy.deepcopy(checkpoint["payload"])
+        changed["premium_card"]["ExpireTime"] = "2027-01-02T10:00:00"
+        self.assertNotEqual(fingerprint(checkpoint["payload"]), fingerprint(changed))
+        self.assertEqual(fingerprint(self.payload), fingerprint({**self.payload, "premium_card": None}))
+        validate_payload(self.payload, self.schema)
+
+    def test_invalid_or_multiple_premium_cards_refused_without_import(self):
+        for card in (
+            {"ItemNum": 0, "CreatedTime": None, "UpdatedTime": None, "ExpireTime": None},
+            {"ItemNum": 7000022, "CreatedTime": None, "UpdatedTime": None,
+             "ExpireTime": "2026-12-01T10:00:00+02:00"},
+            {"ItemNum": 7000022, "CreatedTime": None, "UpdatedTime": None,
+             "ExpireTime": "not a date"},
+            {"ItemNum": 7000022, "CreatedTime": None, "UpdatedTime": None,
+             "ExpireTime": None, "AccountUniqueNumber": 29},
+        ):
+            with self.subTest(card=card), self.assertRaisesRegex(ValidationError, "premium-card"):
+                validate_payload({**self.payload, "premium_card": card}, self.schema)
+        self.current_payload["premium_card"] = {
+            "ItemNum": 7000022, "CreatedTime": None, "UpdatedTime": None, "ExpireTime": None,
+        }
+        original_query = self.database.query.side_effect
+
+        def duplicate(database, sql, parameters=()):
+            result = original_query(database, sql, parameters)
+            if "SELECT ItemNum,CreatedTime,UpdatedTime,ExpireTime" in sql:
+                result[3].append(dict(result[3][0]))
+            return result
+
+        self.database.query.side_effect = duplicate
+        with self.assertRaisesRegex(DatabaseError, "complete pilot snapshot"):
+            self.saves._snapshot(self.profile)
 
     def test_running_runtime_is_rejected_before_export_or_import_queries(self):
         self.guard.side_effect = ValidationError("Stop the servers")
@@ -231,7 +279,7 @@ class PortableTests(unittest.TestCase):
         host_history.receive(seed, expected_head=None, seed=True)
         host_payload = {**seed["payload"], "utc_offset_minutes": -300}
         checkpoint = host_history.commit(self.profile["id"], host_payload, expected_head=seed["id"])
-        away = AwayPilot(self.root / "away", self.saves, Mock(), {"portable_save": 2})
+        away = AwayPilot(self.root / "away", self.saves, Mock(), {"portable_save": 3})
         record = {"pilot_id": self.profile["id"], "seed": seed["id"], "expected": seed["id"],
                   "frozen": fingerprint(seed["payload"])}
         away.write(record)
@@ -353,6 +401,7 @@ class LiveRosterTests(unittest.TestCase):
                     if table not in ("td_Character", "td_Account"):
                         statements.append(f"DELETE FROM {qualified(table)} WHERE {SPECS[table][1]};")
                 statements.append("""
+                    DELETE FROM atum2_db_account.dbo.td_AccountCashStore WHERE AccountUniqueNumber=@account;
                     DELETE FROM dbo.OpenRivalsPilot WHERE ProfileID=@profile;
                     DELETE FROM dbo.td_Character WHERE AccountUniqueNumber=@account;
                     DELETE FROM atum2_db_account.dbo.td_Account WHERE AccountUniqueNumber=@account;
@@ -407,17 +456,25 @@ class LiveRosterTests(unittest.TestCase):
             {"name": "@account", "type": "Int", "value": primary["account_id"]},
             {"name": "@character", "type": "Int", "value": sibling["id"]},
         ])
+        database.query("atum2_db_account", """
+            INSERT dbo.td_AccountCashStore(AccountUniqueNumber,ItemNum,CreatedTime,UpdatedTime,ExpireTime)
+                VALUES(@account,7001120,GETDATE(),GETDATE(),DATEADD(day,30,GETDATE()));
+        """, [{"name": "@account", "type": "Int", "value": primary["account_id"]}])
         store = Store(root / "player" / "settings.json")
         store.import_pilot(profile)
         saves = PortableSaves(database, store, root / "player" / "saves", Mock())
         initial = saves._snapshot(profile)
+        initial_expiry = datetime.fromisoformat(initial["premium_card"]["ExpireTime"])
+        original_card = database.query("atum2_db_account", """
+            SELECT UniqueNumber FROM dbo.td_AccountCashStore WHERE AccountUniqueNumber=@account;
+        """, [{"name": "@account", "type": "Int", "value": primary["account_id"]}])[0][0]["UniqueNumber"]
         initial_skill_slots = {
             table: sorted((row.get("Possess", row.get("CharacterUID")),
                            row.get("ItemNum", row.get("ItemNum_1")), row.get("ItemWindowIndex", row.get("TabIdx")))
                           for row in initial["tables"][table])
             for table in ("td_StoreSkill", "td_QuickSlot")
         }
-        away = AwayPilot(root / "player" / "away", saves, Mock(), {"portable_save": 2})
+        away = AwayPilot(root / "player" / "away", saves, Mock(), {"portable_save": 3})
         away.start_worker = Mock()
 
         def inventory_signature(character):
@@ -432,7 +489,7 @@ class LiveRosterTests(unittest.TestCase):
             with self.subTest(host=visit):
                 host_saves = PortableSaves(database, Store(root / f"host{visit}" / "settings.json"),
                                            root / f"host{visit}" / "saves", Mock())
-                hosted = HostedPilots(root / f"host{visit}" / "sessions", host_saves, {"portable_save": 2})
+                hosted = HostedPilots(root / f"host{visit}" / "sessions", host_saves, {"portable_save": 3})
 
                 def dispatch(operation, token, data):
                     if operation == "join":
@@ -460,6 +517,25 @@ class LiveRosterTests(unittest.TestCase):
                     guests = [row for row in database.characters()
                               if row["account_id"] == guest_primary["account_id"]]
                     self.assertEqual(len(guests), 3)
+                    guest_card = database.query("atum2_db_account", """
+                        SELECT UniqueNumber,ItemNum,ExpireTime FROM dbo.td_AccountCashStore
+                            WHERE AccountUniqueNumber=@account;
+                    """, [{"name": "@account", "type": "Int", "value": guest_primary["account_id"]}])[0]
+                    self.assertEqual(len(guest_card), 1)
+                    self.assertEqual(guest_card[0]["ItemNum"], 7001120)
+                    self.assertNotEqual(guest_card[0]["UniqueNumber"], original_card)
+                    self.assertEqual(datetime.fromisoformat(guest_card[0]["ExpireTime"]),
+                                     initial_expiry + timedelta(days=visit))
+                    database.query("atum2_db_account", """
+                        IF @expire=1
+                            DELETE FROM dbo.td_AccountCashStore WHERE AccountUniqueNumber=@account;
+                        ELSE
+                            UPDATE dbo.td_AccountCashStore SET ExpireTime=DATEADD(day,1,ExpireTime)
+                                WHERE AccountUniqueNumber=@account;
+                    """, [
+                        {"name": "@account", "type": "Int", "value": guest_primary["account_id"]},
+                        {"name": "@expire", "type": "Bit", "value": visit == 1},
+                    ])
                     guest_sibling = next(row for row in guests if row["gear"] == "B-Gear")
                     cargo = next(item for item in database.inventory(guest_sibling["id"])
                                  if item["item_id"] == 7027810)
@@ -508,6 +584,11 @@ class LiveRosterTests(unittest.TestCase):
                     self.assertEqual({row["cash"] for row in restored}, {41 + 5 * (visit + 1)})
                     self.assertEqual({row["mileage"] for row in restored}, {53 + 7 * (visit + 1)})
                     returned = saves._snapshot(profile)
+                    if visit == 1:
+                        self.assertIsNone(returned["premium_card"])
+                    else:
+                        self.assertEqual(datetime.fromisoformat(returned["premium_card"]["ExpireTime"]),
+                                         initial_expiry + timedelta(days=visit + 1))
                     for table, expected in initial_skill_slots.items():
                         self.assertEqual(sorted(
                             (row.get("Possess", row.get("CharacterUID")),
