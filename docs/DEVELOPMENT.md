@@ -456,9 +456,14 @@ still awaits acknowledgement. Later solo progress is the source of truth on
 the next join; an old host session cannot overwrite that upload.
 
 After an interruption, use **Recover connection** or **Return to solo** with the
-game closed. If the host is unavailable, the explicitly labelled recovery action
-restores only the last checkpoint received on this PC. Unreceived progress cannot
-be recovered from an unavailable host. Interrupted imports and local-progress
+game closed. An unfinished join can be cancelled with **Cancel join (keep local save)**
+without contacting the host; no game progress has occurred yet. If the host times
+out during a normal return, the panel returns to the last durable checkpoint on
+this PC automatically, regardless of its age. Unreceived progress cannot be
+recovered from an unavailable host; the four-minute interval does not guarantee
+a recent checkpoint while the connection is failing. The explicit
+**Host unavailable: use last local checkpoint** action remains available for
+other interrupted sessions. Interrupted imports and local-progress
 conflicts block further mutations instead of choosing a branch silently.
 Recovery also checks for an original client surviving a panel restart.
 
@@ -553,9 +558,10 @@ per-account queued transaction. It acknowledges a correlated request only after
 all required writes and the commit succeed; failure does not advance the copied
 save baselines. Legacy save calls retain their existing behavior.
 Closing the game client does not end an away session. The dashboard keeps its
-last durable checkpoint until **Return to solo** completes, or, if the host is
-unavailable, **Host unavailable: use last local checkpoint** is explicitly
-confirmed. Unreceived host progress is lost with the latter recovery option.
+last durable checkpoint until **Return to solo** completes. A host timeout during
+normal return triggers local recovery even if the last checkpoint is old. Other
+interrupted sessions can use **Host unavailable: use last local checkpoint**.
+Unreceived host progress is lost with either offline recovery path.
 
 The deployed FieldServer builds, and focused transaction/protocol tests plus
 real SQL temporary-table tests cover rollback, late statement errors, missing

@@ -1179,7 +1179,9 @@ function renderMultiplayer() {
   $("#multiplayer-status").textContent = !available
     ? "Restart the dashboard backend to load paired multiplayer support."
     : away?.active
-      ? `Away session (${away.stage}) / last durable local checkpoint ${Math.floor(age)}s ago. ${!clientActive ? "The game client is closed, but this session remains paired until you return to solo. " : ""}${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
+      ? away.stage === "joining"
+        ? `Join not finished. Your pilot has not played on this host. Retry the connection or cancel the join to keep your local save. ${away.error || ""}`
+        : `Away session (${away.stage}) / last durable local checkpoint ${Math.floor(age)}s ago. ${!clientActive ? "The game client is closed, but this session remains paired until you return to solo. " : ""}${away.error || (away.recovery_required ? "Recovery required: reconnect or return to solo; automatic replication is paused." : away.notice || (away.overdue ? "OVERDUE: recent host progress is not backed up locally." : "Local save protected; automatic replication active."))}`
       : away?.notice || (multiplayer?.hosting
         ? `${multiplayer.guests} connected guest(s). Friend connections use TCP 15105.`
         : "Start game servers to play at home and accept friend connections.");
@@ -1187,10 +1189,17 @@ function renderMultiplayer() {
   $("#host-share").hidden = !multiplayer?.hosting;
   const locked = !available || state.installation?.status === "in_progress" || state.portable_saves?.recovery_required;
   $("#join-world").disabled = locked || away?.active || multiplayer?.guests > 0 || clientActive || !["stopped", "running"].includes(state.servers.state) || !state.selected_pilot || !state.game.ready;
+  const joinHint = $("#join-hint");
+  joinHint.textContent = clientActive ? "Exit the game before joining."
+    : away?.stage === "joining" ? "Finish or cancel the current join before joining another host."
+    : away?.active ? "Return to solo before joining another host." : "";
+  joinHint.hidden = !joinHint.textContent;
   $("#sync-away").disabled = locked || !away?.active || away.stage !== "playing";
   $("#resume-away").disabled = locked || !away?.recovery_required || clientActive;
   $("#leave-away").disabled = locked || !away?.active || clientActive;
+  $("#leave-away").textContent = away?.stage === "joining" ? "Cancel join (keep local save)" : "Return to solo";
   $("#recover-away").disabled = locked || !away?.active || clientActive;
+  $("#recover-away").hidden = away?.stage === "joining";
   $("#away-controls").hidden = !away?.active;
   $("#resume-away").hidden = !away?.recovery_required;
 }

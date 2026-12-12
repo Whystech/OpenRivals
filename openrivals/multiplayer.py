@@ -331,23 +331,32 @@ class AwayPilot:
     def leave(self, *, disconnected=False):
         self.require_offline()
         self.pause()
+        automatic_fallback = False
         with self.lock:
             record = self.read()
             if record is None:
                 raise ValidationError("There is no away session to leave.")
-            if record["stage"] == "joining" and disconnected:
-                # The host might have accepted the upload; its copy can never replace this local seed.
+            cancelled_join = record["stage"] == "joining"
+            if cancelled_join:
+                if self.pending.exists():
+                    raise ValidationError("A host checkpoint is pending; recover this session before leaving.")
+                seed = self.saves.history.head(record["pilot_id"])
+                if seed is None or seed["id"] != record["seed"]:
+                    raise ValidationError("Local save changed during join; recover this session before leaving.")
+                profile = next(p for p in self.saves.store.snapshot()["pilots"] if p["id"] == record["pilot_id"])
+                local = self.saves._snapshot(profile)
+                if fingerprint(local, utc_offset_minutes=record["frozen_offset"]) != record["frozen"]:
+                    raise ValidationError("Local solo progress changed during join; the join was not cancelled.")
+                # No client has played on the host yet, even if it accepted the upload.
                 record["stage"] = "restoring"
             if record["stage"] != "restoring":
                 if not disconnected:
                     try:
                         self.sync()
                         self.rpc(record).request("leave")
-                    except (TimeoutError, ConnectionError) as error:
-                        raise ValidationError(
-                            "The host did not respond. Recover connection when it is available, or choose "
-                            "'Host unavailable: use last local checkpoint' to return without unreceived host progress."
-                        ) from error
+                    except (TimeoutError, ConnectionError):
+                        disconnected = True
+                        automatic_fallback = True
                 self._finish_receipt(record)
                 record = self.read()
                 record["stage"] = "restoring"
@@ -355,5 +364,9 @@ class AwayPilot:
             self.saves.restore(self.saves.history.head(record["pilot_id"]))
             self.journal.unlink()
             self.error = None
-            self.notice = ("Returned to the last durable local checkpoint. Unreceived host progress was not claimed."
+            self.notice = ("Join cancelled; your local pilot is unchanged." if cancelled_join else
+                           "Host unavailable; returned automatically to the recent local checkpoint. "
+                           "Unreceived host progress was not claimed."
+                           if automatic_fallback else
+                           "Returned to the last durable local checkpoint. Unreceived host progress was not claimed."
                            if disconnected else "Host progress restored locally. Your local save is authoritative.")

@@ -269,6 +269,44 @@ class MultiplayerTests(unittest.TestCase):
         self.assertEqual(restarted_host.records[record["session"]]["acked"],
                          self.saves.history.head(self.profile["id"])["id"])
 
+    def test_failed_join_can_be_cancelled_even_if_host_accepted_upload(self):
+        def lost_reply(operation, token, data):
+            self.host.join(data)
+            raise TimeoutError("join response lost")
+
+        with patch.object(self.server, "dispatch", side_effect=lost_reply):
+            with self.assertRaisesRegex(ValidationError, "response lost"):
+                self.away.join(self.profile["id"], self.invitation)
+        self.assertEqual(self.away.read()["stage"], "joining")
+        self.away.leave()
+        self.assertFalse(self.away.status()["active"])
+        self.assertIn("Join cancelled", self.away.notice)
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"],
+                         self.payload["tables"]["td_Store"][0]["CurrentCount"])
+        self.join()
+        self.assertEqual(len([r for r in self.host.records.values() if r["stage"] == "playing"]), 1)
+
+    def test_cancel_join_preserves_unexpected_local_edits(self):
+        with patch.object(self.away, "resume", side_effect=TimeoutError("join response lost")):
+            with self.assertRaises(TimeoutError):
+                self.away.join(self.profile["id"], self.invitation)
+        self.sql["tables"]["td_Store"][0]["CurrentCount"] += 1
+        with self.assertRaisesRegex(ValidationError, "Local solo progress changed"):
+            self.away.leave()
+        self.assertTrue(self.away.status()["active"])
+        self.saves._apply.assert_not_called()
+
+    def test_recent_sync_returns_automatically_when_host_times_out(self):
+        self.join()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 90
+        self.away.sync()
+        self.payload["tables"]["td_Store"][0]["CurrentCount"] = 999
+        with patch.object(self.away, "sync", side_effect=TimeoutError("TLS handshake timed out")):
+            self.away.leave()
+        self.assertFalse(self.away.status()["active"])
+        self.assertEqual(self.sql["tables"]["td_Store"][0]["CurrentCount"], 90)
+        self.assertIn("automatically", self.away.notice)
+
     def test_local_changes_and_other_owner_cannot_be_overwritten(self):
         record = self.join()
         self.sql["tables"]["td_Store"][0]["CurrentCount"] += 1
@@ -315,15 +353,15 @@ class MultiplayerTests(unittest.TestCase):
         self.away.leave(disconnected=True)
         self.assertFalse(self.away.status()["active"])
 
-    def test_host_timeout_during_return_keeps_away_session_for_explicit_recovery(self):
+    def test_host_timeout_after_old_checkpoint_still_returns_to_solo(self):
         self.join()
-        with patch.object(self.away, "sync", side_effect=TimeoutError("TLS handshake timed out")):
-            with self.assertRaisesRegex(ValidationError, "Host unavailable: use last local checkpoint"):
-                self.away.leave()
-        self.assertTrue(self.away.status()["active"])
-        self.saves._apply.assert_not_called()
-        self.away.leave(disconnected=True)
+        record = self.away.read()
+        record["received_at"] = 1
+        self.away.write(record)
+        with patch.object(self.away, "sync", side_effect=ConnectionRefusedError("host offline")):
+            self.away.leave()
         self.assertFalse(self.away.status()["active"])
+        self.assertIn("automatically", self.away.notice)
 
     def test_logout_preserves_final_progress_behind_an_unacknowledged_checkpoint(self):
         record = self.join()
