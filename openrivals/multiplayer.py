@@ -340,8 +340,14 @@ class AwayPilot:
                 record["stage"] = "restoring"
             if record["stage"] != "restoring":
                 if not disconnected:
-                    self.sync()
-                    self.rpc(record).request("leave")
+                    try:
+                        self.sync()
+                        self.rpc(record).request("leave")
+                    except (TimeoutError, ConnectionError) as error:
+                        raise ValidationError(
+                            "The host did not respond. Recover connection when it is available, or choose "
+                            "'Host unavailable: use last local checkpoint' to return without unreceived host progress."
+                        ) from error
                 self._finish_receipt(record)
                 record = self.read()
                 record["stage"] = "restoring"

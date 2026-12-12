@@ -315,6 +315,16 @@ class MultiplayerTests(unittest.TestCase):
         self.away.leave(disconnected=True)
         self.assertFalse(self.away.status()["active"])
 
+    def test_host_timeout_during_return_keeps_away_session_for_explicit_recovery(self):
+        self.join()
+        with patch.object(self.away, "sync", side_effect=TimeoutError("TLS handshake timed out")):
+            with self.assertRaisesRegex(ValidationError, "Host unavailable: use last local checkpoint"):
+                self.away.leave()
+        self.assertTrue(self.away.status()["active"])
+        self.saves._apply.assert_not_called()
+        self.away.leave(disconnected=True)
+        self.assertFalse(self.away.status()["active"])
+
     def test_logout_preserves_final_progress_behind_an_unacknowledged_checkpoint(self):
         record = self.join()
         self.payload["tables"]["td_Store"][0]["CurrentCount"] = 50
