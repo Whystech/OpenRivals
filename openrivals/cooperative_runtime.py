@@ -1,5 +1,4 @@
 import hashlib
-import json
 from pathlib import Path
 import secrets
 import socket
@@ -11,7 +10,7 @@ from .multiplayer import AwayPilot, HostedPilots
 from .native_save import supported
 from .peer_transport import LocalTunnels, PeerClient, PeerServer, Tunnel, peer_endpoint
 from .prepare_runtime import RuntimeSetupError
-from .storage import ValidationError, atomic_json_write
+from .storage import ValidationError
 
 
 def build_compatibility(database):
@@ -123,28 +122,13 @@ class CooperativeRuntime:
             self.away.require_home()
             self.client.require_recovery_stopped()
             self.require_offline()
-            path = self.directory / "known-hosts.json"
             try:
-                known = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                known = {}
-            except (ValueError, UnicodeDecodeError) as error:
-                raise ValidationError("Saved host identities are unreadable; existing trust was not replaced.") from error
-            if not isinstance(known, dict):
-                raise ValidationError("Saved host identities are invalid; existing trust was not replaced.")
-            key = f"{address}:{port}"
-            if key in known and known[key] is None:
-                raise ValidationError("Saved host identity is invalid; existing trust was not replaced.")
-            try:
-                host = PeerClient.discover(address, port, fingerprint=known.get(key))
+                host = PeerClient.discover(address, port)
             except OSError as error:
                 raise RuntimeSetupError(
-                    f"Cannot connect to {key}: {error}. The host must start its game servers and allow TCP 15105 through Windows Firewall. "
+                    f"Cannot connect to {address}:{port}: {error}. The host must start its game servers and allow TCP 15105 through Windows Firewall. "
                     f"For Internet play, forward public TCP {port} to TCP 15105 on that PC."
                 ) from error
-            if key not in known:
-                known[key] = host["fingerprint"]
-                atomic_json_write(path, known)
             self.join(pilot_id, host)
 
     def join(self, pilot_id, host):

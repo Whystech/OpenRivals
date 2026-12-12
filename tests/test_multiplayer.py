@@ -79,13 +79,12 @@ class MultiplayerTests(unittest.TestCase):
         runtime._start_tunnels = Mock()
         return runtime
 
-    def test_ip_only_discovery_join_remembers_certificate_and_preserves_save_return(self):
+    def test_ip_only_discovery_pins_active_session_and_preserves_save_return(self):
         runtime = self.ip_runtime()
         endpoint = f"127.0.0.1:{self.server.server_address[1]}"
         runtime.join_address(self.profile["id"], endpoint)
         self.assertEqual(self.operations[:2], ["discover", "join"])
-        pins = json.loads((runtime.directory / "known-hosts.json").read_text())
-        self.assertEqual(pins[endpoint], self.server.fingerprint)
+        self.assertEqual(self.away.read()["host"]["fingerprint"], self.server.fingerprint)
         runtime._start_tunnels.assert_called_once()
         self.payload["tables"]["td_Store"][0]["CurrentCount"] = 314
         self.away.sync()
@@ -95,21 +94,36 @@ class MultiplayerTests(unittest.TestCase):
         runtime.join_address(self.profile["id"], endpoint)
         self.assertEqual(len([r for r in self.host.records.values() if r["stage"] == "playing"]), 1)
 
-    def test_ip_join_rejects_changed_or_invalid_trust_before_sending_pilot_data(self):
+    def test_fresh_manual_join_ignores_stale_host_certificate_cache(self):
         runtime = self.ip_runtime()
         endpoint = f"127.0.0.1:{self.server.server_address[1]}"
         path = runtime.directory / "known-hosts.json"
         atomic_json_write(path, {endpoint: "0" * 64})
-        with self.assertRaisesRegex(ValidationError, "certificate changed"):
-            runtime.join_address(self.profile["id"], endpoint)
-        self.assertEqual(self.operations, [])
-        self.assertEqual(self.host.records, {})
-        self.assertIsNone(self.saves.history.head(self.profile["id"]))
-        runtime._start_tunnels.assert_not_called()
+        runtime.join_address(self.profile["id"], endpoint)
+        self.assertEqual(self.away.read()["host"]["fingerprint"], self.server.fingerprint)
+        self.assertEqual(json.loads(path.read_text()), {endpoint: "0" * 64})
+        runtime.leave()
         atomic_json_write(path, {endpoint: None})
-        with self.assertRaisesRegex(ValidationError, "identity is invalid"):
-            runtime.join_address(self.profile["id"], endpoint)
+        runtime.join_address(self.profile["id"], endpoint)
         self.assertEqual(json.loads(path.read_text()), {endpoint: None})
+
+    def test_active_session_still_rejects_changed_certificate_before_receiving_checkpoints(self):
+        record = self.join()
+        record["host"]["fingerprint"] = "0" * 64
+        self.away.write(record)
+        with self.assertRaisesRegex(ValidationError, "certificate changed"):
+            self.away.sync()
+        self.assertTrue(self.away.status()["active"])
+        self.saves._apply.assert_not_called()
+
+    def test_return_uses_local_checkpoint_if_active_host_certificate_changed(self):
+        record = self.join()
+        record["host"]["fingerprint"] = "0" * 64
+        self.away.write(record)
+        self.away.leave()
+        self.assertFalse(self.away.status()["active"])
+        self.assertIn("returned automatically", self.away.notice)
+        self.saves._apply.assert_called_once()
 
     def test_ip_join_requires_offline_before_discovering_the_host(self):
         runtime = self.ip_runtime()
@@ -118,19 +132,18 @@ class MultiplayerTests(unittest.TestCase):
             runtime.join_address(self.profile["id"], "127.0.0.1")
         discover.assert_not_called()
 
-    def test_domain_join_uses_normalized_name_for_tls_and_saved_identity(self):
+    def test_domain_join_uses_normalized_name_for_active_session(self):
         runtime = self.ip_runtime()
         port = self.server.server_address[1]
         runtime.join_address(self.profile["id"], f"LOCALHOST:{port}")
-        path = runtime.directory / "known-hosts.json"
-        self.assertEqual(json.loads(path.read_text()), {f"localhost:{port}": self.server.fingerprint})
         self.assertEqual(self.away.read()["host"]["address"], "localhost")
         runtime.leave()
+        path = runtime.directory / "known-hosts.json"
         atomic_json_write(path, {f"localhost:{port}": "0" * 64})
         self.operations.clear()
-        with self.assertRaisesRegex(ValidationError, "certificate changed"):
-            runtime.join_address(self.profile["id"], f"localhost:{port}")
-        self.assertEqual(self.operations, [])
+        runtime.join_address(self.profile["id"], f"LOCALHOST:{port}")
+        self.assertEqual(self.away.read()["host"]["address"], "localhost")
+        self.assertEqual(self.operations[:2], ["discover", "join"])
 
     def test_home_world_hosting_binds_all_ipv4_interfaces_without_firewall_setup(self):
         runtime = self.ip_runtime()

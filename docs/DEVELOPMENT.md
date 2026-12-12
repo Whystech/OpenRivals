@@ -472,14 +472,16 @@ retry after errors/offline pilots; checkpoint age over five minutes is marked
 overdue. Disk errors, host loss or prolonged capture/lock delays can extend that
 window. Only acknowledged local progress is protected from a sudden failure.
 
-Address joining discovers the active host over TLS, validates its OpenRivals response
-and remembers the first certificate in `data\private\multiplayer\known-hosts.json`.
-Domain names are normalized to lowercase and resolved by the socket connection;
-the saved identity remains pinned to the entered hostname and port, not a transient
-DNS answer. This is trust on first use: use an address you trust for that initial connection.
-Later certificate changes are rejected before sending saves or credentials;
-verify a deliberately reinstalled/replaced host before removing its saved entry
-with the panel stopped. Invalid trust files are not silently reset. Discovery
+Address joining discovers the active host over TLS and validates its OpenRivals
+response. Each fresh join trusts the host at the address entered by the player;
+previous `known-hosts.json` certificate entries are ignored, including after a
+host reinstall. Domain names are normalized to lowercase and resolved by the
+socket connection. The discovered certificate is pinned for the active away
+session, so a connection change during checkpointing cannot silently switch
+hosts. A normal return after such a change uses the last checkpoint received
+locally instead of trusting the new host. A fresh join to a wrong IP or a changed
+DNS target can send a pilot save to that server; check the address and port
+forwarding before joining. Discovery
 allows anyone who can reach the active peer listener to request joining, so
 enable Internet hosting only while playing with trusted friends. Legacy
 invitation-based API clients continue to work, but no JSON is pasted in the UI.

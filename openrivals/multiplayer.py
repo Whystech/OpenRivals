@@ -11,7 +11,7 @@ import time
 import uuid
 
 from .native_save import NativeSaveError
-from .peer_transport import PeerClient
+from .peer_transport import HostIdentityChanged, PeerClient
 from .portable_saves import fingerprint, guest_character_names, schema_query, validate_payload
 from .save_checkpoints import CheckpointStore, _identifier, _validate
 from .storage import ValidationError, atomic_json_write, extended_path
@@ -354,7 +354,7 @@ class AwayPilot:
                     try:
                         self.sync()
                         self.rpc(record).request("leave")
-                    except (TimeoutError, ConnectionError):
+                    except (TimeoutError, ConnectionError, HostIdentityChanged):
                         disconnected = True
                         automatic_fallback = True
                 self._finish_receipt(record)
@@ -365,7 +365,7 @@ class AwayPilot:
             self.journal.unlink()
             self.error = None
             self.notice = ("Join cancelled; your local pilot is unchanged." if cancelled_join else
-                           "Host unavailable; returned automatically to the recent local checkpoint. "
+                           "Host unavailable or changed; returned automatically to the last local checkpoint. "
                            "Unreceived host progress was not claimed."
                            if automatic_fallback else
                            "Returned to the last durable local checkpoint. Unreceived host progress was not claimed."

@@ -21,6 +21,10 @@ LOG = logging.getLogger("openrivals")
 MAX_MESSAGE = MAX_CHECKPOINT_BYTES + 65536
 
 
+class HostIdentityChanged(ValidationError):
+    pass
+
+
 def peer_endpoint(value):
     if not isinstance(value, str) or not 1 <= len(value.strip()) <= 259:
         raise ValidationError("Enter the host IP address or domain name.")
@@ -112,14 +116,14 @@ class PeerClient:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE  # Discovery remembers the first certificate; later connections pin it.
+        context.verify_mode = ssl.CERT_NONE  # New joins use the chosen address; an active away session pins its host.
         raw = socket.create_connection((address, port), timeout=15)
         connection = None
         try:
             connection = context.wrap_socket(raw, server_hostname=None)
             actual = hashlib.sha256(connection.getpeercert(binary_form=True)).hexdigest()
             if fingerprint is not None and not secrets.compare_digest(actual, fingerprint):
-                raise ValidationError("Host certificate changed. No save or login credentials were sent.")
+                raise HostIdentityChanged("Host certificate changed. No save or login credentials were sent.")
             connection.settimeout(90)
             return connection, actual
         except BaseException:

@@ -1204,7 +1204,7 @@ function renderMultiplayer() {
   $("#resume-away").hidden = !away?.recovery_required;
 }
 
-$("#join-world").onclick = () => perform(async () => {
+async function joinWorld() {
   const address = $("#join-address").value.trim();
   if (!address) throw new Error("Enter the host IP address or domain name.");
   if (state.servers.state !== "stopped") {
@@ -1219,7 +1219,8 @@ $("#join-world").onclick = () => perform(async () => {
     }
   }
   await action("multiplayer.join", {address});
-});
+}
+$("#join-world").onclick = () => perform(() => joinWorld());
 $("#sync-away").onclick = () => perform(() => action("multiplayer.sync", {}));
 $("#resume-away").onclick = () => perform(() => action("multiplayer.resume", {}));
 $("#leave-away").onclick = () => perform(() => action("multiplayer.leave", {}));
