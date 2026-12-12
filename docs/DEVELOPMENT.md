@@ -35,14 +35,14 @@ older binaries instead of silently ignoring saved values.
 
 ## Windows download
 
-The **v0.3.0 full release** includes the exact deployed client assets,
+The **v0.3.1 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.3.0.exe` and **every**
-   `OpenRivals-0.3.0-runtime.partNNN` asset from the release into the
+1. Download `OpenRivals-Setup-0.3.1.exe` and **every**
+   `OpenRivals-0.3.1-runtime.partNNN` asset from the release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -67,6 +67,17 @@ refuses any existing destination instead of overwriting an installation or saves
 This is a fresh-install release, **not an automatic updater**. Keep the existing
 `data` directory and SQL databases; do not delete them to bypass setup checks.
 Only one managed installation/dedicated SQL instance is supported per PC.
+An existing prepared OPENRIVALS database is migrated in place when setup runs
+from a new installation; it is never replaced with packaged seed backups.
+Seeds are used only when no OpenRivals databases exist. If the older app's
+private game credentials were lost, setup generates a replacement login for
+the new installation, so the older app may need its own configuration repaired
+before it can connect again. The file installer still requires a new folder;
+copy or export existing dashboard profiles separately before retiring an older
+installation. A manually deleted SQL program directory is not an uninstall:
+repair the dedicated instance using Microsoft SQL Setup without deleting its
+database files. Setup reports missing SQL binaries, inconsistent instance
+registration, UAC cancellation, and alternate-admin approval separately.
 The bundle does not itself establish permission for further redistribution.
 
 Source users need Python 3.11+ and the dependencies declared in

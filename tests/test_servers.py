@@ -620,6 +620,60 @@ class StartupLogTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_existing_clean_world_can_rotate_game_login_without_replacing_databases(self):
+        from openrivals.prepare_runtime import prepare
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            private = root / "data" / "private"
+            private.mkdir(parents=True)
+            config = root / "runtime" / "Server46" / "config"
+            (config.parent / "Bin").mkdir(parents=True)
+            config.mkdir()
+            (root / "source" / "Common").mkdir(parents=True)
+            (root / "source" / "Common" / "AtumParam.h").write_bytes(
+                b'#define STR_XOR_KEY_STRING_DB_ID_PWD "abcdefghXYZ"\n'
+            )
+            (config.parent / "Bin" / "PreServer.exe").write_bytes(b"MZ abcdefghXYZ")
+            names = ("LOCAL_IP_ADDR", "LOCAL_PUBLIC_IP_ADDR", "DB_IP", "SERVER_GROUP_NAME",
+                     "XOREDDB_USER", "XOREDDB_PW", "PRE_DB_SERVER_PORT",
+                     "SERVER_GROUP_DB_SERVER_PORT", "LOG_SERVER_GROUP_DB_SERVER_PORT",
+                     "EXT_AUTH_DB_SERVER_PORT", "BILLING_DB_SERVER_PORT")
+            (config / "global.cfg").write_text("".join(f"${name} = old\n" for name in names), encoding="cp1252")
+            (config / "field.cfg").write_bytes(b"NPCServer $NPC_SERVER_IP\n")
+            database = Mock()
+            database.status.return_value = {"ready": True}
+            database.query.side_effect = [[[{"type_desc": "SQL_LOGIN", "is_disabled": False}]]] + [[[]]] * 4
+            with patch("openrivals.prepare_runtime.ROOT", root), \
+                    patch("openrivals.prepare_runtime.SERVER", config.parent), \
+                    patch("openrivals.prepare_runtime.PRIVATE", private), \
+                    patch("openrivals.prepare_runtime.check_system"), \
+                    patch("openrivals.prepare_runtime.initialize_world"), \
+                    patch("openrivals.servers.listeners", return_value=[]):
+                self.assertTrue(prepare(database)["configured"])
+            credentials = json.loads((private / "game-login.json").read_text())
+            self.assertEqual(credentials["username"], "OpenRivalsGame")
+            self.assertTrue(any("ALTER LOGIN [OpenRivalsGame]" in call.args[1] for call in database.query.call_args_list))
+            self.assertFalse(any("RESTORE DATABASE" in call.args[1] for call in database.query.call_args_list))
+            self.assertEqual(
+                next(call.args[2][0]["value"] for call in database.query.call_args_list
+                     if "ALTER LOGIN [OpenRivalsGame]" in call.args[1]),
+                credentials["password"],
+            )
+            self.assertTrue((private / "runtime.json").is_file())
+
+    def test_non_sql_game_login_is_not_rotated(self):
+        from openrivals.prepare_runtime import prepare
+
+        database = Mock()
+        database.status.return_value = {"ready": True}
+        database.query.return_value = [[{"type_desc": "WINDOWS_LOGIN", "is_disabled": False}]]
+        with patch("openrivals.prepare_runtime.check_system"), \
+                patch("openrivals.servers.listeners", return_value=[]):
+            with self.assertRaisesRegex(RuntimeSetupError, "not a usable SQL login"):
+                prepare(database)
+        database.query.assert_called_once()
+
     def test_npc_peer_address_preserves_other_config_and_is_idempotent(self):
         original = b"; retained\r\n\tNPCServer\t$NPC_SERVER_IP\r\nMapServer $FIELD_SERVER_IP\r\n"
         result = configure_field(original)

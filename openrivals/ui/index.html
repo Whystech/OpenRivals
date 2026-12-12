@@ -519,7 +519,7 @@
         <div class="toolbar"><h2>Install / set up</h2><span id="installation-state" class="status pending">UNCHECKED</span></div>
         <p id="installation-message" role="status">Check the local prerequisites before requesting setup.</p>
         <p id="installation-stage" class="hint"></p>
-        <p class="hint">Prepares the dedicated local runtime. Existing initialized saves are preserved; unknown or partial databases require explicit recovery, not automatic cleaning. Exit the client and stop all servers first.</p>
+        <p class="hint">Prepares the dedicated local runtime. Existing initialized databases are migrated without restoring seed backups; unknown or partial databases require explicit recovery, not automatic cleaning. If an older installation's private game login file is no longer available, setup replaces that login for this installation, and the older installation will need repair. Exit the client and stop all servers first.</p>
         <details class="advanced-settings">
           <summary>SQL Express offline installer</summary>
           <label for="sql-installer-path">Optional Microsoft SQL Express setup executable</label>

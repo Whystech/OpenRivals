@@ -170,16 +170,22 @@ def prepare(database=None):
     database = database or Database()
     if not database.status()["ready"]:
         raise RuntimeSetupError("Prepare the clean OpenRivals databases first.")
+    existing_login = database.query(
+        "master",
+        "SELECT type_desc, is_disabled FROM sys.server_principals WHERE name=N'OpenRivalsGame';",
+    )[0]
+    if existing_login and (len(existing_login) != 1 or existing_login[0]["type_desc"] != "SQL_LOGIN"
+                           or existing_login[0]["is_disabled"]):
+        raise RuntimeSetupError("The dedicated game SQL login is not a usable SQL login; no credentials were changed.")
     credentials_path = PRIVATE / "game-login.json"
     if credentials_path.exists():
         credentials = json.loads(credentials_path.read_text(encoding="utf-8"))
+        if (not isinstance(credentials, dict) or credentials.get("username") != "OpenRivalsGame"
+                or not isinstance(credentials.get("password"), str)
+                or not re.fullmatch(r"OrG_[a-f0-9]{32}", credentials["password"])):
+            raise RuntimeSetupError("The private game login configuration is invalid; no credentials were changed.")
     else:
         credentials = {"username": "OpenRivalsGame", "password": "OrG_" + secrets.token_hex(16)}
-        existing = database.query(
-            "master", "SELECT COUNT(*) AS count FROM sys.server_principals WHERE name=N'OpenRivalsGame';",
-        )[0][0]["count"]
-        if existing:
-            raise RuntimeSetupError("OpenRivalsGame already exists without its private configuration; it was not overwritten.")
         with credentials_path.open("x", encoding="utf-8") as handle:
             json.dump(credentials, handle)
     config_path = SERVER / "config" / "global.cfg"
@@ -202,9 +208,17 @@ def prepare(database=None):
     database.query(
         "master",
         """
-        IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name=N'OpenRivalsGame')
+        DECLARE @statement nvarchar(max);
+        IF EXISTS (SELECT 1 FROM sys.server_principals
+                   WHERE name=N'OpenRivalsGame' AND type_desc=N'SQL_LOGIN' AND is_disabled=0)
         BEGIN
-            DECLARE @statement nvarchar(max)=N'CREATE LOGIN [OpenRivalsGame] WITH PASSWORD='
+            SET @statement=N'ALTER LOGIN [OpenRivalsGame] WITH PASSWORD='
+                + QUOTENAME(@password,'''') + N', CHECK_POLICY=ON;';
+            EXEC sys.sp_executesql @statement;
+        END
+        ELSE IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name=N'OpenRivalsGame')
+        BEGIN
+            SET @statement=N'CREATE LOGIN [OpenRivalsGame] WITH PASSWORD='
                 + QUOTENAME(@password,'''') + N', CHECK_POLICY=ON, DEFAULT_DATABASE=[atum2_db_1];';
             EXEC sys.sp_executesql @statement;
         END;

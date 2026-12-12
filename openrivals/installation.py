@@ -57,12 +57,20 @@ MESSAGES = {
     "ready": "Local runtime setup verified. Existing saves were preserved.",
     "unknown_databases": "Unknown, unmarked or partial databases exist. Nothing was cleaned or restored; manual recovery is required.",
     "reboot": "Windows must restart before setup can continue. Restart, then run Install / Repair again.",
-    "helper_failed": "System setup failed or UAC was cancelled. Check the supplied offline SQL media, Windows prerequisites and dedicated OPENRIVALS instance, then retry.",
+    "helper_failed": "System setup failed. Check the supplied offline SQL media, Windows prerequisites and dedicated OPENRIVALS instance, then retry.",
+    "uac_cancelled": "Windows administrator approval was cancelled. Approve the setup prompt as the current Windows user, then retry.",
+    "sql_damaged": "The OPENRIVALS SQL service is registered but its executable is missing. Repair the SQL Server instance with Microsoft setup; do not delete its databases.",
+    "sql_partial": "The OPENRIVALS SQL instance has inconsistent service or registry entries. Repair it with Microsoft setup; existing databases were not changed.",
+    "uac_account": "Approve administrator setup as the same Windows account running OpenRivals; alternate-admin credentials are not supported.",
     "media": "Choose a local Microsoft-signed SQL Server 2022 Express offline SQLEXPR installer; web installers are not supported.",
     "check_failed": "Prerequisite checks failed. Check Windows PowerShell, SQL access and bundled runtime files.",
     "restore_failed": "Database restore did not complete. Existing databases were preserved; inspect partial restores manually before retrying.",
     "clean_failed": "Fresh database preparation did not complete. No automatic cleanup retry is allowed; manual recovery is required.",
     "runtime_failed": "Runtime configuration failed. Saves were not reset. Check private configuration and SQL permissions before retrying.",
+    "runtime_config_failed": "Native runtime configuration failed. Check the installed files and dedicated SQL settings; existing databases were preserved.",
+    "runtime_sql_failed": "SQL rejected runtime configuration. Check the dedicated instance and Windows account permissions; existing databases were preserved.",
+    "runtime_files_failed": "Runtime configuration could not read or write installed files. Check folder permissions; existing databases were preserved.",
+    "migration_failed": "Application database migration failed. Existing data was preserved; inspect the dedicated SQL instance before retrying.",
     "verify_failed": "Final checks failed. Setup is not ready; check SQL and runtime configuration.",
 }
 
@@ -117,6 +125,10 @@ class WindowsInstallationSystem:
         )
         if result.returncode == 3010:
             raise InstallationError("reboot")
+        if result.returncode in (42, 43, 44, 45):
+            raise InstallationError({
+                42: "uac_cancelled", 43: "sql_damaged", 44: "sql_partial", 45: "uac_account",
+            }[result.returncode])
         if result.returncode:
             code = "media" if mode == "CheckMedia" else (
                 "helper_failed" if mode == "Elevate" else "check_failed"
@@ -201,9 +213,19 @@ class WindowsInstallationSystem:
         clean_restored_templates(self.database)
 
     def configure(self):
-        from .prepare_runtime import prepare
-        prepare(self.database)
-        self.database.initialize()
+        from .prepare_runtime import prepare, RuntimeSetupError
+        try:
+            prepare(self.database)
+        except (RuntimeSetupError, ValueError) as error:
+            raise InstallationError("runtime_config_failed") from error
+        except DatabaseError as error:
+            raise InstallationError("runtime_sql_failed") from error
+        except OSError as error:
+            raise InstallationError("runtime_files_failed") from error
+        try:
+            self.database.initialize()
+        except DatabaseError as error:
+            raise InstallationError("migration_failed") from error
 
     @contextmanager
     def exclusive(self):

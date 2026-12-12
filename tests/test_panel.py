@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from openrivals.database import DatabaseError
 from openrivals.icons import IconError
@@ -288,6 +288,17 @@ class HttpTests(unittest.TestCase):
         status = response.status
         connection.close()
         return status, content
+
+    def test_missing_sql_binary_is_reported_instead_of_generic_connection_error(self):
+        message = "The OPENRIVALS SQL service is registered but its executable is missing."
+        self.server.installation = Mock()
+        self.server.installation.status.return_value = {
+            "status": "failed", "stage": "checking", "code": "sql_damaged", "message": message,
+        }
+        with patch.object(self.server.database, "status", side_effect=AssertionError("SQL should not be queried")):
+            result = self.server.game_state({"kind": "local"})
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["error"], message)
 
     def test_session_token_protects_reads_and_mutations(self):
         status, _ = self.request("GET", "/api/state", authenticated=False)

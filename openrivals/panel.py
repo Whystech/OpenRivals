@@ -219,6 +219,9 @@ class PanelServer(ThreadingHTTPServer):
     def game_state(self, world):
         if world["kind"] != "local":
             return {"ready": False, "characters": [], "error": "Remote game-data and save transfer are not connected yet."}
+        installation = self.installation_status()
+        if installation["code"] in ("sql_damaged", "sql_partial"):
+            return {"ready": False, "characters": [], "error": installation["message"]}
         if self.services["error"]:
             return {"ready": False, "characters": [], "error": self.services["error"]}
         if "MSSQL$OPENRIVALS" not in self.services["services"]:

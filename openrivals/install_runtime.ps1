@@ -30,7 +30,16 @@ function Get-Instance {
     $instance = if ($mapping) { $mapping.OPENRIVALS } else { $null }
     if (($instance -and $instance -ne 'MSSQL16.OPENRIVALS') -or
         ($service -and -not $instance) -or ($instance -and -not $service)) {
-        throw 'Unknown or partial dedicated SQL instance; manual recovery required.'
+        throw 'OpenRivalsSqlPartial'
+    }
+    if ($service) {
+        $command = (Get-CimInstance Win32_Service -Filter 'Name="MSSQL$OPENRIVALS"').PathName
+        $executable = if ($command -match '^\s*"([^"]+\.exe)"') { $Matches[1] }
+            elseif ($command -match '^\s*(.+?\.exe)(?:\s|$)') { $Matches[1] }
+            else { throw 'OpenRivalsSqlPartial' }
+        if (-not (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($executable)) -PathType Leaf)) {
+            throw 'OpenRivalsSqlBinaryMissing'
+        }
     }
     return [bool]($instance -and $service)
 }
@@ -181,16 +190,21 @@ try {
         $startSwitch = if ($StartSqlOnly) { ' -StartSqlOnly' } else { '' }
         $command = "& '$helper' -Mode Apply -CallerSid '$sid' -SqlInstaller '$media'$startSwitch; exit `$LASTEXITCODE"
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-        $process = Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -Wait -PassThru `
-            -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded)
+        try {
+            $process = Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -Wait -PassThru `
+                -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded)
+        } catch {
+            if ($_.Exception.HResult -eq -2147023673 -or
+                $_.Exception.InnerException.NativeErrorCode -eq 1223) { exit 42 }
+            throw
+        }
         if ($process.ExitCode -eq 3010) { exit 3010 }
+        if ($process.ExitCode -in @(43,44,45)) { exit $process.ExitCode }
         if ($process.ExitCode -ne 0) { throw 'Elevated setup failed or was cancelled.' }
         @{completed=$true} | ConvertTo-Json -Compress
         exit 0
     }
-    if (-not $isAdmin -or $CallerSid -ne $identity.User.Value) {
-        throw 'Approve UAC as the current Windows user; alternate-admin credentials are not supported.'
-    }
+    if (-not $isAdmin -or $CallerSid -ne $identity.User.Value) { exit 45 }
     if (Test-Reboot) { exit 3010 }
     $installed = Get-Instance
     if ($StartSqlOnly) {
@@ -240,6 +254,8 @@ try {
     exit 0
 } catch {
     # Deliberately do not print exception text, paths, SQL output or credentials.
+    if ($_.Exception.Message -eq 'OpenRivalsSqlBinaryMissing') { exit 43 }
+    if ($_.Exception.Message -eq 'OpenRivalsSqlPartial') { exit 44 }
     [Console]::Error.WriteLine('OpenRivals system setup failed. Check offline SQL/DirectX media, UAC and the dedicated OPENRIVALS instance.')
     exit 1
 }

@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from openrivals.database import DatabaseError
 from openrivals.installation import (
     Installation, InstallationError, ROOT, INSTALLATION_ROOT, INSTALLATION_DATA,
     WindowsInstallationSystem,
@@ -307,6 +308,31 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(result["code"], "helper_failed")
         self.assertNotIn("secret", json.dumps(system.journal))
         self.assertNotIn("restore", system.calls)
+
+    def test_distinct_helper_failures_are_reported_without_private_output(self):
+        system = WindowsInstallationSystem()
+        for exit_code, code in ((42, "uac_cancelled"), (43, "sql_damaged"),
+                                (44, "sql_partial"), (45, "uac_account")):
+            with self.subTest(exit_code=exit_code), \
+                    patch("openrivals.installation.subprocess.run",
+                          return_value=subprocess.CompletedProcess([], exit_code, b"", b"secret")):
+                with self.assertRaises(InstallationError) as caught:
+                    system.probe()
+                self.assertEqual(caught.exception.code, code)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_runtime_config_and_migration_failures_are_distinct(self):
+        system = WindowsInstallationSystem(database=Mock())
+        with patch("openrivals.prepare_runtime.prepare", side_effect=DatabaseError("secret")):
+            with self.assertRaises(InstallationError) as caught:
+                system.configure()
+        self.assertEqual(caught.exception.code, "runtime_sql_failed")
+        system.database.initialize.side_effect = DatabaseError("secret")
+        with patch("openrivals.prepare_runtime.prepare"):
+            with self.assertRaises(InstallationError) as caught:
+                system.configure()
+        self.assertEqual(caught.exception.code, "migration_failed")
+        self.assertNotIn("secret", str(caught.exception))
 
     def test_worker_is_asynchronous_observable_and_not_duplicated(self):
         system = FakeSystem()
