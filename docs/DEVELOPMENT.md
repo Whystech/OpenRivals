@@ -35,14 +35,14 @@ older binaries instead of silently ignoring saved values.
 
 ## Windows download
 
-The **v0.3.1 full release** includes the exact deployed client assets,
+The **v1.0.0 full release** includes the exact deployed client assets,
 five matching native servers, maps, required protocol headers, freshly generated
 template-only database seeds, Microsoft-signed offline SQL Express/legacy DirectX media and
 the dashboard with bundled Python. No separate Python, extractor, game-file
 placement, SQL download or manual SQL queries are required.
 
-1. Download `OpenRivals-Setup-0.3.1.exe` and **every**
-   `OpenRivals-0.3.1-runtime.partNNN` asset from the release into the
+1. Download `OpenRivals-Setup-1.0.0.exe` and **every**
+   `OpenRivals-1.0.0-runtime.partNNN` asset from the release into the
    **same folder**. Do not unpack, rename or join the parts yourself.
 2. Run the Setup EXE. Choose a **new** writable installation folder (default:
    `%LOCALAPPDATA%\OpenRivals`). Setup verifies all part/file checksums and
@@ -74,10 +74,30 @@ private game credentials were lost, setup generates a replacement login for
 the new installation, so the older app may need its own configuration repaired
 before it can connect again. The file installer still requires a new folder;
 copy or export existing dashboard profiles separately before retiring an older
-installation. A manually deleted SQL program directory is not an uninstall:
-repair the dedicated instance using Microsoft SQL Setup without deleting its
-database files. Setup reports missing SQL binaries, inconsistent instance
-registration, UAC cancellation, and alternate-admin approval separately.
+installation. A manually deleted SQL program directory is not an uninstall.
+Under **Server & panel > Install / set up > Recovery if setup fails**, Open
+Microsoft SQL repair launches the verified bundled SQL Express installer.
+Select **Maintenance > Repair > OPENRIVALS**, finish the wizard, then click
+**Check setup** and **Install / set up**. Microsoft repair can reset SQL
+configuration; do not launch the game until setup verifies the loopback
+listener. If SQL works but the three dedicated databases are damaged, the
+separately confirmed **Reset OpenRivals databases** action replaces only those
+databases with clean seeds and deletes all pilots and saved progress. It first
+verifies every packaged backup and the dedicated SQL instance. It cannot
+repair missing SQL program files or an incomplete SQL service registration.
+If Microsoft Repair fails, **Remove OPENRIVALS SQL instance** requires typing
+`REMOVE OPENRIVALS SQL` and approving UAC as the same Windows account. The
+signed Microsoft SQL installer runs its official per-instance Database Engine
+uninstall, not a file/registry deletion. Other SQL instances are not targeted.
+Removal does not guarantee deletion of leftover data files or application
+profiles. After a successful removal (and any requested reboot), click
+**Install / set up** to install SQL and restore clean seeds. If Microsoft
+Setup cannot remove a corrupted instance, the action reports failure; inspect
+SQL Setup `Summary.txt` on that PC for the Database Engine error. Do not
+manually delete shared SQL components or other instances.
+Setup reports missing SQL binaries, inconsistent instance registration, UAC
+cancellation, and alternate-admin approval separately. First-run acceptance
+on the affected PC must be verified before treating a repair as successful.
 The bundle does not itself establish permission for further redistribution.
 
 Source users need Python 3.11+ and the dependencies declared in

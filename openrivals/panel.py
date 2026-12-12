@@ -124,7 +124,7 @@ class PanelServer(ThreadingHTTPServer):
             **state,
             "display_resolutions": list(DISPLAY_RESOLUTIONS),
             "display_modes": list(DISPLAY_MODES),
-            "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking", "map-details-v1", "mission-progress-v1",
+            "api_features": ["pilot-options", "mission-credits", "destruction-auction", "live-status", "map-tracking", "map-details-v1", "mission-progress-v1", "sql-recovery-v1", "sql-instance-removal-v1",
                              "installation", "portable-saves", "multiplayer-sessions", "ip-multiplayer",
                              "hostname-multiplayer", "inventory-editor", "account-inventory", "inventory-batch", "catalogue-pagination",
                              "wallet-editor", "gear-progression", "server-recovery", "event-calendar", "level-rewards",
@@ -220,6 +220,8 @@ class PanelServer(ThreadingHTTPServer):
         if world["kind"] != "local":
             return {"ready": False, "characters": [], "error": "Remote game-data and save transfer are not connected yet."}
         installation = self.installation_status()
+        if installation["status"] == "in_progress":
+            return {"ready": False, "characters": [], "error": "Local setup or recovery is in progress."}
         if installation["code"] in ("sql_damaged", "sql_partial"):
             return {"ready": False, "characters": [], "error": installation["message"]}
         if self.services["error"]:
@@ -320,13 +322,25 @@ class PanelServer(ThreadingHTTPServer):
             self.client.launch(record["pilot_id"], display=self.store.snapshot()["display"])
             return
         self.coop.away.require_home()
-        if action in ("installation.check", "installation.start"):
+        if action in ("installation.check", "installation.start", "installation.repair", "installation.reset", "installation.remove"):
             self.portable_saves.require_idle()
             if self.installation is None:
                 self.installation = Installation(guard=self.installation_guard)
             self.setup_refresh = True
             if action == "installation.check":
                 self.installation.refresh()
+            elif action == "installation.repair":
+                if data:
+                    raise ValidationError("SQL repair does not accept additional options.")
+                self.installation.start_recovery()
+            elif action == "installation.reset":
+                if data != {"confirmation": "ERASE OPENRIVALS DATABASES"}:
+                    raise ValidationError("Type ERASE OPENRIVALS DATABASES to reset the three dedicated databases.")
+                self.installation.start_recovery(reset=True)
+            elif action == "installation.remove":
+                if data != {"confirmation": "REMOVE OPENRIVALS SQL"}:
+                    raise ValidationError("Type REMOVE OPENRIVALS SQL to uninstall only the dedicated SQL instance.")
+                self.installation.start_recovery(remove=True)
             else:
                 if set(data) - {"sql_installer", "approve_uac"} or type(data.get("approve_uac")) is not bool:
                     raise ValidationError("Explicit Windows administrator approval is required for setup.")

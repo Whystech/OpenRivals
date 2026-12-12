@@ -1,8 +1,11 @@
 """Inspect or restore only the packaged databases on the isolated local instance."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
+import re
+import uuid
 
 from .database import Database, DatabaseError
 from .storage import ROOT
@@ -44,6 +47,24 @@ def inspect_backup(database, path):
     }
 
 
+def verify_packaged_backup(database, folder, name, path):
+    backup_name = inspect_backup(database, path)["database"]
+    if backup_name == name:
+        return
+    if not isinstance(backup_name, str) or not re.fullmatch(r"OpenRivalsSeed_[0-9a-f]{32}", backup_name):
+        raise DatabaseError(f"Packaged backup does not belong to {name}.")
+    try:
+        metadata = json.loads((folder / "seeds.json").read_text(encoding="utf-8-sig"))
+        row = next(row for row in metadata["databases"] if row["database"] == name)
+        with path.open("rb") as incoming:
+            checksum = hashlib.file_digest(incoming, "sha256").hexdigest()
+        if (metadata["fresh_schema_only"] is not True or row["file"] != path.name
+                or checksum != row["sha256"]):
+            raise DatabaseError(f"Packaged seed checksum does not match {name}.")
+    except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
+        raise DatabaseError(f"Missing or invalid packaged seed metadata for {name}.") from error
+
+
 def restore_packaged(database, folder):
     existing = database.status()["databases"]
     if existing:
@@ -51,10 +72,10 @@ def restore_packaged(database, folder):
             "One or more OpenRivals databases already exist. Refusing to restore over them."
         )
     paths = [(name, folder / filename) for name, filename in BACKUPS.items()]
-    for _, path in paths:
+    for name, path in paths:
         if not path.is_file():
             raise DatabaseError(f"Missing packaged backup: {path}")
-        inspect_backup(database, path)
+        verify_packaged_backup(database, folder, name, path)
     target_folder = database.query(
         "master", "SELECT CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultDataPath')) AS folder;",
     )[0][0]["folder"]
@@ -67,9 +88,10 @@ def restore_packaged(database, folder):
         if any(file["Type"] not in ("D", "L") for file in files):
             raise DatabaseError("Unexpected backup file type; restore needs manual inspection.")
         moves = []
+        recovery_id = uuid.uuid4().hex
         for index, file in enumerate(files):
             suffix = ".ldf" if file["Type"] == "L" else (".mdf" if index == 0 else ".ndf")
-            destination = Path(target_folder) / f"{name}_{index}{suffix}"
+            destination = Path(target_folder) / f"{name}_{recovery_id}_{index}{suffix}"
             moves.append(f"MOVE {literal(file['LogicalName'])} TO {literal(destination)}")
         # No REPLACE: even an interrupted setup must never overwrite an existing database.
         database.query(

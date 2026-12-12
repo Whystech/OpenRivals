@@ -1,9 +1,11 @@
 from contextlib import contextmanager
+import hashlib
 import json
 import logging
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -87,6 +89,22 @@ class FakeSystem:
     def configure(self):
         self.calls.append("configure")
         self.configured = True
+
+    def launch_repair(self):
+        self.calls.append("repair")
+
+    def remove_instance(self):
+        self.calls.append("remove")
+        if self.failure:
+            raise self.failure
+        self.installed = self.running = self.protected = False
+        self.databases = []
+        self.clean_seed = self.configured = False
+
+    def reset_databases(self):
+        self.calls.append("reset")
+        self.databases = ["account", "world", "arena"]
+        self.clean_seed = True
 
 
 class InstallationTests(unittest.TestCase):
@@ -254,6 +272,108 @@ class InstallationTests(unittest.TestCase):
                 self.assertNotIn("clean", system.calls)
                 self.assertFalse(any(isinstance(call, tuple) and call[0] == "uac" for call in system.calls))
 
+    def test_explicit_reset_recovers_partial_databases_without_normal_setup_cleaning(self):
+        system = FakeSystem()
+        system.databases = ["account"]
+        manager = Installation(system)
+        self.assertEqual(manager.refresh()["code"], "unknown_databases")
+        manager.start_recovery(reset=True)
+        self.assertEqual(manager.wait(5)["status"], "ready")
+        self.assertIn("reset", system.calls)
+        self.assertNotIn("restore", system.calls)
+        self.assertNotIn("clean", system.calls)
+        self.assertLess(system.calls.index("reset"), system.calls.index("configure"))
+
+    def test_reset_refuses_unavailable_sql_and_repair_never_resets_databases(self):
+        system = FakeSystem()
+        system.protected = False
+        manager = Installation(system)
+        manager.start_recovery(reset=True)
+        self.assertEqual(manager.wait(5)["code"], "reset_unavailable")
+        self.assertNotIn("reset", system.calls)
+        manager.start_recovery()
+        self.assertEqual(manager.wait(5)["code"], "needs_setup")
+        self.assertIn("repair", system.calls)
+        self.assertNotIn("reset", system.calls)
+
+    def test_explicit_instance_removal_requires_reinstallation_and_preserves_no_saves(self):
+        system = FakeSystem(prepared=True)
+        system.media = Path("signed-sql-installer.exe")
+        manager = Installation(system)
+        with self.assertRaises(ValueError):
+            manager.start_recovery(reset=True, remove=True)
+        self.assertNotIn("remove", system.calls)
+        manager.start_recovery(remove=True)
+        result = manager.wait(5)
+        self.assertEqual(result["status"], "prerequisite_missing")
+        self.assertEqual(result["code"], "sql_media_ready")
+        self.assertIn("remove", system.calls)
+        self.assertNotIn("reset", system.calls)
+        self.assertNotIn("restore", system.calls)
+        self.assertFalse(system.databases)
+
+    def test_failed_or_incomplete_removal_cannot_report_success(self):
+        system = FakeSystem(prepared=True)
+        system.failure = InstallationError("remove_failed")
+        manager = Installation(system)
+        manager.start_recovery(remove=True)
+        self.assertEqual(manager.wait(5)["code"], "remove_failed")
+        self.assertTrue(system.installed)
+        system.failure = None
+        system.remove_instance = Mock()
+        manager.start_recovery(remove=True)
+        self.assertEqual(manager.wait(5)["code"], "remove_failed")
+        self.assertTrue(system.databases)
+
+    def test_reset_validates_every_backup_before_dropping_only_dedicated_databases(self):
+        database = Mock()
+        database.query.return_value = [[{
+            "instance_name": "OPENRIVALS", "major": 16, "edition": 4, "admin": 1,
+        }]]
+        system = WindowsInstallationSystem(database=database)
+        with patch("openrivals.prepare_database.inspect_backup", side_effect=DatabaseError("bad backup")), \
+                patch("openrivals.prepare_database.restore_packaged") as restore:
+            with self.assertRaises(DatabaseError):
+                system.reset_databases()
+        self.assertFalse(any("DROP DATABASE" in call.args[1] for call in database.query.call_args_list))
+        restore.assert_not_called()
+        database.query.reset_mock()
+        names = {filename: name for name, filename in
+                 (("atum2_db_account", "acc.bak"), ("atum2_db_1", "db_1.bak"),
+                  ("atum2_db_arena", "arena.bak"))}
+        with patch("openrivals.prepare_database.inspect_backup",
+                   side_effect=lambda _, path: {"database": names[path.name]}), \
+                patch("openrivals.prepare_database.restore_packaged") as restore, \
+                patch("openrivals.prepare_database.clean_restored_templates") as clean:
+            system.reset_databases()
+        dropped = [call.args[1] for call in database.query.call_args_list if "DROP DATABASE" in call.args[1]]
+        self.assertEqual(len(dropped), 3)
+        for name in ("atum2_db_account", "atum2_db_1", "atum2_db_arena"):
+            self.assertEqual(sum(f"DROP DATABASE [{name}]" in sql for sql in dropped), 1)
+        restore.assert_called_once()
+        clean.assert_called_once()
+
+    def test_temporary_named_clean_seed_requires_matching_manifest_and_checksum(self):
+        from openrivals.prepare_database import verify_packaged_backup
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            backup = folder / "acc.bak"
+            backup.write_bytes(b"clean seed")
+            metadata = {"fresh_schema_only": True, "databases": [{
+                "database": "atum2_db_account", "file": "acc.bak",
+                "sha256": hashlib.sha256(b"clean seed").hexdigest(),
+            }]}
+            (folder / "seeds.json").write_text(json.dumps(metadata), encoding="utf-8")
+            with patch("openrivals.prepare_database.inspect_backup",
+                       return_value={"database": "OpenRivalsSeed_" + "a" * 32}):
+                verify_packaged_backup(Mock(), folder, "atum2_db_account", backup)
+                backup.write_bytes(b"wrong seed")
+                with self.assertRaises(DatabaseError):
+                    verify_packaged_backup(Mock(), folder, "atum2_db_account", backup)
+                backup.write_bytes(b"clean seed")
+                with self.assertRaises(DatabaseError):
+                    verify_packaged_backup(Mock(), folder, "atum2_db_1", backup)
+
     def test_running_game_or_native_server_refuses_all_mutations(self):
         system = FakeSystem(installed=False)
         system.busy = True
@@ -320,6 +440,17 @@ class InstallationTests(unittest.TestCase):
                     system.probe()
                 self.assertEqual(caught.exception.code, code)
                 self.assertNotIn("secret", str(caught.exception))
+        with patch("openrivals.installation.subprocess.run",
+                   return_value=subprocess.CompletedProcess([], 1, b"", b"secret")):
+            with self.assertRaises(InstallationError) as caught:
+                system.launch_repair()
+        self.assertEqual(caught.exception.code, "repair_failed")
+        with patch("openrivals.installation.subprocess.run",
+                   return_value=subprocess.CompletedProcess([], 1, b"", b"secret")):
+            with self.assertRaises(InstallationError) as caught:
+                system.remove_instance()
+        self.assertEqual(caught.exception.code, "remove_failed")
+        self.assertNotIn("secret", str(caught.exception))
 
     def test_runtime_config_and_migration_failures_are_distinct(self):
         system = WindowsInstallationSystem(database=Mock())

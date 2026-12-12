@@ -1235,6 +1235,11 @@ function renderInstallation() {
     || state.multiplayer?.away?.active || state.multiplayer?.hosting;
   $("#check-installation").disabled = locked;
   $("#install-runtime").disabled = locked;
+  const recovery = state.api_features?.includes("sql-recovery-v1");
+  $("#repair-sql").disabled = locked || !recovery;
+  $("#remove-sql").disabled = locked || !state.api_features?.includes("sql-instance-removal-v1");
+  $("#reset-databases").disabled = locked || !recovery
+    || ["sql_damaged", "sql_partial"].includes(setup?.code);
   $("#sql-installer-path").disabled = installing;
   if (installing && !installationTimer) installationTimer = setTimeout(pollInstallation, 1000);
 }
@@ -1262,6 +1267,20 @@ $("#install-runtime").onclick = () => perform(() => action("installation.start",
   approve_uac: true,
   sql_installer: $("#sql-installer-path").value.trim() || null,
 }));
+$("#repair-sql").onclick = () => {
+  if (!confirm("Open the signed Microsoft SQL Express setup? Select Maintenance > Repair for the dedicated OPENRIVALS instance, then check setup again. This does not reset databases.")) return;
+  perform(() => action("installation.repair", {}));
+};
+$("#remove-sql").onclick = () => {
+  const confirmation = prompt("Microsoft Setup will remove only the OPENRIVALS SQL engine. All its pilots, items and progress may become unrecoverable. Other SQL instances are not targeted. Type REMOVE OPENRIVALS SQL to continue.");
+  if (confirmation !== "REMOVE OPENRIVALS SQL") return;
+  perform(() => action("installation.remove", {confirmation}));
+};
+$("#reset-databases").onclick = () => {
+  const confirmation = prompt("This permanently deletes ALL OpenRivals SQL pilots, items and progress. Type ERASE OPENRIVALS DATABASES to continue.");
+  if (confirmation !== "ERASE OPENRIVALS DATABASES") return;
+  perform(() => action("installation.reset", {confirmation}));
+};
 
 $("#export-save").onclick = () => perform(async () => {
   const response = await fetch("/api/saves/export", {

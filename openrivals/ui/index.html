@@ -531,6 +531,15 @@
           <button id="check-installation" class="secondary" disabled>Check setup</button>
           <button id="install-runtime" class="primary" disabled>Install / set up</button>
         </div>
+        <details class="advanced-settings">
+          <summary>Recovery if setup fails</summary>
+          <p class="hint">If dedicated SQL program files were deleted, try Microsoft Repair first. If it fails, Remove uses Microsoft Setup to uninstall only the OPENRIVALS SQL engine after confirmation and Windows approval. Reboot if requested, then Install / set up to restore fresh databases. Removal may fail on a damaged Windows installer; it does not delete unrelated SQL instances or every leftover data file. If SQL works but databases are damaged, reset from clean seeds instead. Both destructive options lose OpenRivals progress.</p>
+          <div class="server-buttons">
+            <button id="repair-sql" class="secondary" disabled>Open Microsoft SQL repair</button>
+            <button id="remove-sql" class="secondary" disabled>Remove OPENRIVALS SQL instance</button>
+            <button id="reset-databases" class="secondary" disabled>Reset OpenRivals databases</button>
+          </div>
+        </details>
         <p class="hint">The full Windows release bundles Python, matching client/server files, clean database seeds and Microsoft offline SQL/legacy DirectX media. Use its Setup executable with all release parts together. This dashboard handles first-run prerequisites after Windows administrator approval; a reboot may be needed. Device policies may block execution. Clean-Windows acceptance remains unverified. Setup does not change Windows Firewall; starting game servers enables friend connections when network permissions allow.</p>
       </article>
       <article class="card server-control">

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Check','CheckMedia','Elevate','Apply')][string]$Mode = 'Check',
+    [ValidateSet('Check','CheckMedia','Elevate','Apply','LaunchRepair','LaunchRemove','Remove')][string]$Mode = 'Check',
     [string]$SqlInstaller = '',
     [string]$CallerSid = '',
     [switch]$StartSqlOnly
@@ -182,6 +182,35 @@ try {
         exit 0
     }
     if (Test-Busy) { throw 'Stop the game and native servers before setup.' }
+    if ($Mode -eq 'LaunchRepair') {
+        $verified = Open-VerifiedMedia (Join-Path $root 'installers\SQLEXPR_x64_ENU.exe')
+        try {
+            # Microsoft Setup handles its own elevation and lets the user choose
+            # Maintenance > Repair for the dedicated OPENRIVALS instance.
+            $process = Start-Process -FilePath $verified.Path -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw 'Microsoft SQL Setup did not finish successfully.' }
+        } finally { $verified.Handle.Dispose() }
+        @{completed=$true} | ConvertTo-Json -Compress
+        exit 0
+    }
+    if ($Mode -eq 'LaunchRemove') {
+        $helper = $PSCommandPath.Replace("'", "''")
+        $sid = $identity.User.Value
+        $command = "& '$helper' -Mode Remove -CallerSid '$sid'; exit `$LASTEXITCODE"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        try {
+            $process = Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -Wait -PassThru `
+                -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded)
+        } catch {
+            if ($_.Exception.HResult -eq -2147023673 -or
+                $_.Exception.InnerException.NativeErrorCode -eq 1223) { exit 42 }
+            throw
+        }
+        if ($process.ExitCode -in @(42,45,3010)) { exit $process.ExitCode }
+        if ($process.ExitCode -ne 0) { throw 'Microsoft SQL Setup could not remove OPENRIVALS.' }
+        @{completed=$true} | ConvertTo-Json -Compress
+        exit 0
+    }
     if ($Mode -eq 'Elevate') {
         # No privileged Python, panel, game or caller-supplied script.
         $helper = $PSCommandPath.Replace("'", "''")
@@ -206,6 +235,30 @@ try {
     }
     if (-not $isAdmin -or $CallerSid -ne $identity.User.Value) { exit 45 }
     if (Test-Reboot) { exit 3010 }
+    if ($Mode -eq 'Remove') {
+        $mapping = Get-ItemProperty -LiteralPath $instanceKey -ErrorAction SilentlyContinue
+        if ($mapping -and $mapping.OPENRIVALS -and $mapping.OPENRIVALS -ne 'MSSQL16.OPENRIVALS') {
+            throw 'Unexpected OPENRIVALS instance identity.'
+        }
+        if (-not $mapping.OPENRIVALS -and -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
+            throw 'No registered OPENRIVALS instance exists to remove.'
+        }
+        $verified = Open-VerifiedMedia (Join-Path $root 'installers\SQLEXPR_x64_ENU.exe')
+        try {
+            if (Test-Busy) { throw 'Game or native servers started during SQL removal.' }
+            $process = Start-Process -FilePath $verified.Path -Wait -PassThru `
+                -ArgumentList @('/Q','/ACTION=Uninstall','/INSTANCENAME=OPENRIVALS',
+                    '/FEATURES=SQLENGINE','/IACCEPTSQLSERVERLICENSETERMS')
+            if ($process.ExitCode -in @(3010,1641)) { exit 3010 }
+            if ($process.ExitCode -ne 0) { throw 'Microsoft SQL Setup failed to remove OPENRIVALS.' }
+        } finally { $verified.Handle.Dispose() }
+        $mapping = Get-ItemProperty -LiteralPath $instanceKey -ErrorAction SilentlyContinue
+        if ($mapping.OPENRIVALS -or (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
+            throw 'OPENRIVALS remains registered after Microsoft SQL Setup.'
+        }
+        @{completed=$true} | ConvertTo-Json -Compress
+        exit 0
+    }
     $installed = Get-Instance
     if ($StartSqlOnly) {
         if (-not $installed) { throw 'The dedicated OPENRIVALS SQL instance is not installed.' }

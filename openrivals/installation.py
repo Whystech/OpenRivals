@@ -71,6 +71,13 @@ MESSAGES = {
     "runtime_sql_failed": "SQL rejected runtime configuration. Check the dedicated instance and Windows account permissions; existing databases were preserved.",
     "runtime_files_failed": "Runtime configuration could not read or write installed files. Check folder permissions; existing databases were preserved.",
     "migration_failed": "Application database migration failed. Existing data was preserved; inspect the dedicated SQL instance before retrying.",
+    "repair": "Microsoft SQL Setup is open. Choose Maintenance > Repair for OPENRIVALS, then finish the wizard.",
+    "repair_failed": "Microsoft SQL Setup did not finish successfully. Complete Repair for OPENRIVALS, then check setup again.",
+    "remove": "Microsoft SQL Setup is removing only the dedicated OPENRIVALS database engine. All SQL saves on that instance will be lost.",
+    "remove_failed": "Microsoft SQL Setup could not remove the dedicated OPENRIVALS instance. Check its Setup Summary.txt for the Database Engine error; no fresh install was attempted.",
+    "reset": "Replacing only the three dedicated OpenRivals databases with clean seeds. All saved pilots and items will be lost.",
+    "reset_unavailable": "Repair and start the dedicated OPENRIVALS SQL service before resetting its databases.",
+    "reset_failed": "Database reset stopped before verification. Do not start the game; retry reset after checking the dedicated SQL service.",
     "verify_failed": "Final checks failed. Setup is not ready; check SQL and runtime configuration.",
 }
 
@@ -130,9 +137,11 @@ class WindowsInstallationSystem:
                 42: "uac_cancelled", 43: "sql_damaged", 44: "sql_partial", 45: "uac_account",
             }[result.returncode])
         if result.returncode:
-            code = "media" if mode == "CheckMedia" else (
-                "helper_failed" if mode == "Elevate" else "check_failed"
-            )
+            code = ("media" if mode == "CheckMedia" else
+                    "helper_failed" if mode == "Elevate" else
+                    "repair_failed" if mode == "LaunchRepair" else "check_failed")
+            if mode == "LaunchRemove":
+                code = "remove_failed"
             raise InstallationError(code)
         try:
             return json.loads(result.stdout.decode("utf-8-sig"))
@@ -203,6 +212,39 @@ class WindowsInstallationSystem:
 
     def privileged_setup(self, installer):
         return self._helper("Elevate", installer)
+
+    def launch_repair(self):
+        return self._helper("LaunchRepair")
+
+    def remove_instance(self):
+        return self._helper("LaunchRemove")
+
+    def reset_databases(self):
+        from .prepare_database import BACKUPS, verify_packaged_backup, parameter, restore_packaged, clean_restored_templates
+        identity = self.database.query(
+            "master",
+            """SELECT CONVERT(nvarchar(128),SERVERPROPERTY('InstanceName')) AS instance_name,
+                CONVERT(int,SERVERPROPERTY('ProductMajorVersion')) AS major,
+                CONVERT(int,SERVERPROPERTY('EngineEdition')) AS edition,
+                IS_SRVROLEMEMBER('sysadmin') AS admin;""",
+        )[0][0]
+        if (str(identity["instance_name"]).upper() != "OPENRIVALS"
+                or identity["major"] != 16 or identity["edition"] != 4 or identity["admin"] != 1):
+            raise InstallationError("reset_unavailable")
+        folder = self.root / "runtime" / "Server46" / "DB"
+        for name, filename in BACKUPS.items():
+            path = folder / filename
+            verify_packaged_backup(self.database, folder, name, path)
+            self.database.query("master", "RESTORE VERIFYONLY FROM DISK=@backup;", [parameter("@backup", path)])
+        for name in BACKUPS:
+            self.database.query("master", f"""
+                IF DB_ID(N'{name}') IS NOT NULL BEGIN
+                    ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    DROP DATABASE [{name}];
+                END;
+            """)
+        restore_packaged(self.database, folder)
+        clean_restored_templates(self.database)
 
     def restore(self):
         from .prepare_database import restore_packaged
@@ -363,6 +405,57 @@ class Installation:
             )
             self._thread.start()
             return dict(self._snapshot)
+
+    def start_recovery(self, *, reset=False, remove=False):
+        if reset and remove:
+            raise ValueError("Choose either database reset or instance removal.")
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return dict(self._snapshot)
+            self._set("in_progress", "checking")
+            self._thread = threading.Thread(
+                target=self._recover, args=(reset, remove),
+                name="OpenRivals-recovery", daemon=False,
+            )
+            self._thread.start()
+            return dict(self._snapshot)
+
+    def _recover(self, reset, remove):
+            logger = logging.getLogger("openrivals")
+            redaction = _RedactWorkerLogs()
+            logger.addFilter(redaction)
+            stage = "reset" if reset else "remove" if remove else "repair"
+            try:
+                with self._guard(), self.system.exclusive():
+                    self._set("in_progress", stage, persist=True)
+                    try:
+                        if reset:
+                            probe = self.system.probe()
+                            if probe["busy"]:
+                                raise InstallationError("busy")
+                            if not probe["sql_installed"] or not probe["sql_running"] or not probe["system_ready"]:
+                                raise InstallationError("reset_unavailable")
+                            self.system.reset_databases()
+                            self.system.configure()
+                        elif remove:
+                            self.system.remove_instance()
+                            probe = self.system.probe()
+                            if probe["sql_installed"]:
+                                raise InstallationError("remove_failed")
+                            if probe.get("reboot_required"):
+                                raise InstallationError("reboot")
+                        else:
+                            self.system.launch_repair()
+                        state, code = self._inspect()
+                        self._set(state, "checking", code, persist=True)
+                    except Exception as error:
+                        code = error.code if isinstance(error, InstallationError) else stage + "_failed"
+                        self._set("reboot_required" if code == "reboot" else "failed", stage, code, persist=True)
+            except Exception as error:
+                code = error.code if isinstance(error, InstallationError) else stage + "_failed"
+                self._set("failed", "checking", code)
+            finally:
+                logger.removeFilter(redaction)
 
     def wait(self, timeout=None):
         thread = self._thread

@@ -300,6 +300,36 @@ class HttpTests(unittest.TestCase):
         self.assertFalse(result["ready"])
         self.assertEqual(result["error"], message)
 
+    def test_database_reads_pause_while_recovery_is_in_progress(self):
+        self.server.installation = Mock()
+        self.server.installation.status.return_value = {
+            "status": "in_progress", "stage": "reset", "code": "reset", "message": "Resetting",
+        }
+        with patch.object(self.server.database, "status", side_effect=AssertionError("SQL should not be queried")):
+            result = self.server.game_state({"kind": "local"})
+        self.server.installation = None
+        self.assertIn("in progress", result["error"])
+
+    def test_database_reset_requires_typed_confirmation(self):
+        self.server.installation = Mock()
+        self.server.installation.status.return_value = {"status": "failed"}
+        with self.assertRaisesRegex(ValidationError, "ERASE OPENRIVALS DATABASES"):
+            self.server._action({"action": "installation.reset", "data": {"confirmation": "yes"}})
+        self.server.installation.start_recovery.assert_not_called()
+        self.server._action({"action": "installation.reset",
+                             "data": {"confirmation": "ERASE OPENRIVALS DATABASES"}})
+        self.server.installation.start_recovery.assert_called_once_with(reset=True)
+
+    def test_instance_removal_requires_typed_confirmation(self):
+        self.server.installation = Mock()
+        self.server.installation.status.return_value = {"status": "failed"}
+        with self.assertRaisesRegex(ValidationError, "REMOVE OPENRIVALS SQL"):
+            self.server._action({"action": "installation.remove", "data": {"confirmation": "yes"}})
+        self.server.installation.start_recovery.assert_not_called()
+        self.server._action({"action": "installation.remove",
+                             "data": {"confirmation": "REMOVE OPENRIVALS SQL"}})
+        self.server.installation.start_recovery.assert_called_once_with(remove=True)
+
     def test_session_token_protects_reads_and_mutations(self):
         status, _ = self.request("GET", "/api/state", authenticated=False)
         self.assertEqual(status, 403)
