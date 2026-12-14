@@ -19,8 +19,8 @@
     <symbol id="icon-events" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 11h18m-12 5 2 2 4-4"/></symbol>
   </defs></svg>
   <aside class="sidebar">
-    <a class="brand" href="#play"><span class="brand-mark">OR</span><span>OPENRIVALS<small>YOUR PILOT. YOUR UNIVERSE.</small></span></a>
-    <div class="nav-label">YOUR COMMAND CENTER</div>
+    <a class="brand" href="#play"><span class="brand-mark">OR</span><span>OPENRIVALS<small>ACE ONLINE DASHBOARD</small></span></a>
+    <div class="nav-label">MENU</div>
     <nav id="main-navigation" aria-label="Main navigation">
       <a href="#play" data-group="play"><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Play</a>
       <a href="#pilots" data-group="saves"><svg class="icon" aria-hidden="true"><use href="#icon-pilot"/></svg> Pilots &amp; saves <span id="pilot-count" class="nav-count">0</span></a>
@@ -31,13 +31,13 @@
       <a href="#setup" data-group="server"><svg class="icon" aria-hidden="true"><use href="#icon-server"/></svg> Server &amp; panel</a>
     </nav>
     <div class="sidebar-bottom">
-      <div class="nav-label">TELEMETRY</div>
+      <div class="nav-label">STATUS</div>
       <dl class="telemetry" aria-label="Runtime telemetry">
         <dt>Panel</dt><dd id="telemetry-panel">Connecting</dd>
         <dt>Game server</dt><dd id="telemetry-server">Checking</dd>
         <dt>Client</dt><dd id="telemetry-client">Checking</dd>
       </dl>
-      <p>EP4.6 / V2.0 foundation<br>Local-first. One toolkit.</p>
+      <p>ACE Online EP4.6</p>
       <button id="shutdown" class="quiet">Close panel server</button>
     </div>
   </aside>
@@ -65,13 +65,13 @@
     </nav>
     <section id="page-play" class="page">
       <div class="hero">
-        <div class="eyebrow">ACE ONLINE, ON YOUR TERMS</div>
-        <h1>Your next flight.</h1>
-        <p>Your pilot, your world. Everything you need to get back into the skies.</p>
+        <div class="eyebrow">PLAY</div>
+        <h1>Start or join a game</h1>
+        <p>Launch your local game or join a friend's server.</p>
         <div class="orbit-art" aria-hidden="true"><div class="orbit one"></div><div class="orbit two"></div><div class="planet"></div><div class="ship"></div></div>
       </div>
       <article class="launch-bar card">
-        <div><div class="eyebrow">FLIGHT DECK</div><h2 id="active-pilot-name">Choose your pilot</h2><p id="launch-reason">Checking local installation...</p><a id="create-game-pilot-help" class="text-link" href="#pilots" hidden>Create a game pilot &rarr;</a><p id="client-message" class="hint" role="status">Reading client status...</p></div>
+        <div><div class="eyebrow">GAME CLIENT</div><h2 id="active-pilot-name">Choose your pilot</h2><p id="launch-reason">Checking local installation...</p><a id="create-game-pilot-help" class="text-link" href="#pilots" hidden>Create a game pilot &rarr;</a><p id="client-message" class="hint" role="status">Reading client status...</p></div>
         <button id="launch-client" class="primary launch-action" disabled><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Launch client</button>
       </article>
       <article class="card portable-controls" id="multiplayer-card">
@@ -107,10 +107,10 @@
       <div class="launch-grid">
         <article class="card pilot-showcase">
           <div id="play-pilot-art" class="pilot-art showcase-art" data-pilot-art="" aria-hidden="true"></div>
-          <div><div class="eyebrow">YOUR PILOT</div><h2 id="play-pilot-name">No pilot selected</h2><p id="play-pilot-detail" class="muted"></p><a class="text-link" href="#pilots">Open pilot editor &rarr;</a><a class="text-link" href="#inventory">View equipment &rarr;</a></div>
+          <div><div class="eyebrow">PILOT</div><h2 id="play-pilot-name">No pilot selected</h2><p id="play-pilot-detail" class="muted"></p><a class="text-link" href="#pilots">Open pilot editor &rarr;</a><a class="text-link" href="#inventory">View equipment &rarr;</a></div>
         </article>
         <article class="card">
-          <div class="section-title"><h2 id="play-world-name">Your world</h2><span id="world-kind">LOCAL WORLD</span></div>
+          <div class="section-title"><h2 id="play-world-name">Home world</h2><span id="world-kind">LOCAL WORLD</span></div>
           <p id="play-npc-summary" class="muted">Reading runtime...</p>
           <div class="quick-links"><a class="secondary" href="#setup">Server controls</a><a class="secondary" href="#map">Live map</a><a class="text-link" href="#display">Client display &rarr;</a></div>
         </article>
@@ -119,7 +119,7 @@
     </section>
     <section id="page-events" class="page" hidden>
       <div class="event-hero card">
-        <div><div class="eyebrow">COMMAND CENTER / OPERATIONS CALENDAR</div><h1>A universe of events.</h1><p class="intro">See what's happening, plan the next 30 days, and bring native events back to life.</p></div>
+        <div><div class="eyebrow">EVENTS</div><h1>Event calendar</h1><p class="intro">View active and upcoming events, or set an event's activation dates.</p></div>
         <div class="event-clock"><span>HOST LOCAL TIME</span><strong id="event-clock">Checking...</strong><button id="refresh-events" class="quiet" type="button">Refresh calendar</button></div>
       </div>
       <p id="event-status" class="hint" role="status">Reading native event schedules...</p>
@@ -213,7 +213,7 @@
       </article>
     </section>
     <section id="page-pilots" class="page" hidden>
-      <div class="eyebrow">PILOTS &amp; SAVES</div><h1>Your hangar.</h1>
+      <div class="eyebrow">PILOTS &amp; SAVES</div><h1>Pilots &amp; saves</h1>
       <p class="intro">Choose a profile, name, portrait and preferred nation. Manage actual characters, equipment and balances in their own tabs.</p>
       <div class="notice">Launcher profiles and real SQL game saves are shown separately below. New game pilots start in the tutorial. File transfers below require the client and servers stopped. Play's Host/Join controls handle automatic remote checkpoints and return to solo.</div>
       <article class="card portable-controls">
@@ -497,7 +497,7 @@
       </div>
     </section>
     <section id="page-display" class="page" hidden>
-      <div class="eyebrow">CLIENT</div><h1>Make it your cockpit.</h1>
+      <div class="eyebrow">CLIENT</div><h1>Client display settings</h1>
       <p class="intro">Display preferences for your next launch. Changing these settings never resizes or restarts a running game.</p>
       <article class="card settings-card">
         <form id="display-form">
@@ -513,7 +513,7 @@
       </article>
     </section>
     <section id="page-setup" class="page" hidden>
-      <div class="eyebrow">SERVER &amp; PANEL</div><h1>Systems control.</h1>
+      <div class="eyebrow">SERVER &amp; PANEL</div><h1>Server &amp; panel</h1>
       <p class="intro">Manage the local runtime, watch startup, and check your installation. Starting servers does not launch the client.</p>
       <article class="card installation-control">
         <div class="toolbar"><h2>Install / set up</h2><span id="installation-state" class="status pending">UNCHECKED</span></div>
@@ -566,7 +566,7 @@
       <div class="toolbar"><button id="refresh" class="secondary">Refresh checks</button><span id="network" class="hint"></span></div>
       <div id="checks" class="stack"></div>
     </section>
-    <footer><span>OPENRIVALS // LOCAL-FIRST FLIGHT DECK</span><span id="connection">CONNECTING</span></footer>
+    <footer><span>OPENRIVALS</span><span id="connection">CONNECTING</span></footer>
   </main>
   <div id="toast" role="status" hidden></div>
   <div id="inventory-tooltip" class="item-tooltip" role="tooltip" hidden></div>

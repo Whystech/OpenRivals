@@ -911,7 +911,7 @@ function render(liveOnly = false) {
     $("#pilot-summary").textContent = character
       ? `${character.gear} / ${character.faction} / level ${character.level} / game save`
       : pilot ? `${pilot.gear} / ${pilot.faction} / launcher profile`
-      : "Your hangar is empty. Create your first launcher profile.";
+      : "No pilot profiles. Create a profile under Pilots & saves.";
     $("#world-kind").textContent = "HOME WORLD";
     const blocked = state.runtime.checks.filter((check) => check.status === "blocked");
     $("#launch-reason").textContent = blocked.length
