@@ -312,6 +312,27 @@ class ServerTests(unittest.TestCase):
         orphan.returncode = 0
         self.runtime.close()
 
+    def test_slow_npc_shutdown_completes_after_field_server_closes(self):
+        self.runtime.start()
+        self.wait()
+        npc = self.children["NPCServer"]
+        close = self.close_process
+
+        def finish_after_field(process, name):
+            if name != "NPCServer":
+                close(process, name)
+            else:
+                self.closed.append(name)
+            if name == "FieldServer":
+                npc.returncode = 0
+
+        self.runtime.request_close = finish_after_field
+        self.runtime.stop_all()
+        self.assertEqual(self.wait()["state"], "stopped")
+        self.assertEqual(self.closed[:2], ["NPCServer", "FieldServer"])
+        npc.terminate.assert_not_called()
+        self.job.close.assert_called_once()
+
     def test_failed_detection_never_reports_stopped_or_attempts_recovery(self):
         self.runtime.discover = Mock(side_effect=OSError("Access denied"))
         with self.assertLogs("openrivals", "ERROR"):

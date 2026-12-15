@@ -444,12 +444,55 @@ class HttpTests(unittest.TestCase):
             peer.reset_mock()
             self.server.coop.peer_server = peer
             self.server.coop.hosted.records = {"guest": {"stage": "playing"}}
+            self.addCleanup(self.server.coop.hosted.records.clear)
             status, content = self.request("POST", "/api/servers/action", payload)
             self.assertEqual(status, 400)
             self.assertIn("Friends are still connected", json.loads(content)["error"])
             self.assertIs(self.server.coop.peer_server, peer)
             peer.shutdown.assert_not_called()
             stop.assert_not_called()
+
+    def test_panel_close_does_not_disconnect_a_playing_guest(self):
+        peer = unittest.mock.Mock()
+        self.server.coop.peer_server = peer
+        self.server.coop.hosted.records = {"guest": {"stage": "playing"}}
+        self.addCleanup(self.server.coop.hosted.records.clear)
+        with patch.object(self.server.servers, "close") as close:
+            status, content = self.request("POST", "/api/shutdown", "{}")
+        self.assertEqual(status, 400)
+        self.assertIn("Friends are still connected", json.loads(content)["error"])
+        self.assertIs(self.server.coop.peer_server, peer)
+        peer.shutdown.assert_not_called()
+        close.assert_not_called()
+
+    def test_stale_guest_record_does_not_block_stop_when_not_hosting(self):
+        self.server.coop.hosted.records = {"guest": {"stage": "playing"}}
+        self.addCleanup(self.server.coop.hosted.records.clear)
+        self.assertFalse(self.server.coop.status()["hosting"])
+        self.assertEqual(self.server.coop.status()["guests"], 0)
+        with patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.servers, "stop_all") as stop:
+            status, content = self.request("POST", "/api/servers/action", json.dumps({
+                "action": "server.stop_all", "data": {},
+            }))
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(content)["multiplayer"]["guests"], 0)
+        stop.assert_called_once()
+
+    def test_provisioning_guest_blocks_stop_and_is_counted(self):
+        peer = unittest.mock.Mock()
+        self.server.coop.peer_server = peer
+        self.server.coop.hosted.records = {"guest": {"stage": "provisioning"}}
+        self.addCleanup(self.server.coop.hosted.records.clear)
+        self.assertEqual(self.server.coop.status()["guests"], 1)
+        with patch.object(self.server.client, "require_recovery_stopped"), \
+                patch.object(self.server.servers, "stop_all") as stop:
+            status, content = self.request("POST", "/api/servers/action", json.dumps({
+                "action": "server.stop_all", "data": {},
+            }))
+        self.assertEqual(status, 400)
+        self.assertIn("Friends are still connected", json.loads(content)["error"])
+        stop.assert_not_called()
 
     def test_startup_recovery_cleans_leftovers_but_never_stops_a_surviving_client(self):
         with patch.object(self.server.servers, "snapshot", return_value={"state": "detected"}), \

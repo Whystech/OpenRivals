@@ -982,8 +982,9 @@ function render(liveOnly = false) {
     : `Local runtime ${servers.state}. Open Server & panel for startup and process details.`;
   $("#server-status").textContent = servers.state.toUpperCase();
   $("#server-status").className = `status ${servers.state === "running" ? "ready" : servers.state === "failed" ? "blocked" : "pending"}`;
-  $("#server-message").textContent = servers.error || (servers.prepared
-    ? servers.message : "Local runtime setup has not been prepared. See the README before starting servers.");
+  $("#server-message").textContent = servers.error || (state.multiplayer?.guests > 0
+    ? "A guest session is still active. Ask the guest to exit and return before stopping the servers."
+    : servers.prepared ? servers.message : "Local runtime setup has not been prepared. See the README before starting servers.");
   renderStartup(servers);
   $("#start-servers").disabled = active || interlocked || !servers.prepared || !state.game.ready || world.kind !== "local";
   const serverRecovery = state.api_features?.includes("server-recovery");
