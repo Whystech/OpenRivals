@@ -48,3 +48,4 @@
 - Build output and private `data/`, `runtime/`, `source/` and `Releases/`
   are not source deliverables. Do not push generated installers, game assets,
   keys or personal saves merely to make a release appear complete.
+- Do not add Copilot author or co-author attribution to project commits.

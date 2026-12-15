@@ -47,9 +47,12 @@ class CooperativeRuntime:
         self.away.compatibility = self.hosted.compatibility = self._compatibility
 
     def status(self):
-        return {"hosting": self.peer_server is not None, "invitation": self.invitation,
-                "away": self.away.status(),
-                "guests": sum(r["stage"] == "playing" for r in self.hosted.records.copy().values()),
+        with self.lock, self.hosted.lock:
+            hosting = self.peer_server is not None
+            guests = sum(r["stage"] in ("playing", "provisioning") for r in self.hosted.records.values()) if hosting else 0
+            invitation = self.invitation
+        return {"hosting": hosting, "invitation": invitation,
+                "away": self.away.status(), "guests": guests,
                 "native_checkpoint_supported": supported()}
 
     def host(self):
@@ -207,4 +210,4 @@ class CooperativeRuntime:
         self.client.require_stopped()
         if self.away.read():
             raise ValidationError("Leave or recover the away session before closing the panel.")
-        self.stop_host()
+        self.stop_idle_host()

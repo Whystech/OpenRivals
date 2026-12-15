@@ -689,6 +689,7 @@ class GameServers:
 
     def _stop(self, failed=False, startup_failure=False, include_detected=False):
         errors = []
+        pending = []
         if self.on_stopped is not None:
             try:
                 self.on_stopped()
@@ -718,6 +719,16 @@ class GameServers:
                 # The supplied FieldServer's WinMain returns 1 after its normal shutdown.
                 if code and not (name == "FieldServer" and code == 1):
                     errors.append(f"{name}: exited with code {code} during shutdown.")
+            except subprocess.TimeoutExpired:
+                if startup_failure:
+                    LOG.warning("Terminating owned %s after failed startup; gameplay was not enabled.", name)
+                    try:
+                        process.terminate()
+                        process.wait(timeout=10)
+                    except (OSError, subprocess.SubprocessError) as cleanup_error:
+                        errors.append(f"{name}: {cleanup_error}")
+                else:
+                    pending.append((name, process))
             except (OSError, subprocess.SubprocessError) as error:
                 LOG.error("Graceful shutdown failed for %s: %s", name, error)
                 if startup_failure:
@@ -729,6 +740,14 @@ class GameServers:
                         errors.append(f"{name}: {cleanup_error}")
                 else:
                     errors.append(f"{name}: graceful shutdown did not finish. The process was not force-killed.")
+        for name, process in pending:
+            try:
+                code = process.wait(timeout=10)
+                if code and not (name == "FieldServer" and code == 1):
+                    errors.append(f"{name}: exited with code {code} during shutdown.")
+            except (OSError, subprocess.SubprocessError) as error:
+                LOG.error("Graceful shutdown failed for %s after other servers closed: %s", name, error)
+                errors.append(f"{name}: graceful shutdown did not finish. The process was not force-killed.")
         with self.lock:
             if errors:
                 self.error = "; ".join(filter(None, [self.error, *errors]))

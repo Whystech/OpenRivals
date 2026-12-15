@@ -284,7 +284,14 @@ rights, its executable path is rechecked through that handle, and the handle is
 retained for exit checks/waits. Processes from other installations are ignored;
 unverifiable identities fail closed with an explicit error. Recovery uses the
 existing PID-scoped native-window shutdown in reverse dependency order, never a
-name-based kill or forced termination.
+name-based kill or forced termination. If a native server (notably NPCServer)
+has not exited after its first graceful wait, shutdown closes the remaining
+servers and waits once more for that process; it still reports a failure if
+the process remains alive. **Close panel server** also refuses to disconnect
+a guest who is still marked as playing or provisioning, just like **Stop all
+game servers**. The guest should exit and return before the host stops. Guest
+records from an earlier panel run do not disable Stop while no friend service
+is hosting.
 
 After acquiring the single-panel lock, startup automatically attempts graceful
 cleanup of verified leftovers before publishing the dashboard URL. A surviving
